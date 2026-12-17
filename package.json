@@ -1,6 +1,6 @@
 {
   "name": "@glassix/mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Glassix MCP connector: read, search and act on Glassix conversations from an AI assistant",
   "license": "UNLICENSED",
@@ -20,7 +20,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@napi-rs/keyring": "2.1.3"
+    "@napi-rs/keyring": "2.1.3",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "22.20.8",

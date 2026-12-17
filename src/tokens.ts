@@ -1,16 +1,22 @@
 // Everything that talks to the Glassix token endpoint: the code exchange, the rotating refresh token, the access tokens and sign-out.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
-import { request } from 'node:https';
 import { connect } from 'node:net';
 import { dirname } from 'node:path';
 import { UserError } from './config.js';
+import { plainText } from './format.js';
+import { type Family, httpsSend, UNEXPECTED_ANSWER, unreachable } from './http.js';
 
-export type Family = 4 | 6;
+export type { Family };
+
+export interface Department {
+  id: string;
+  name: string;
+}
 
 export interface Identity {
   userName: string;
-  departments: { id: string; name: string }[];
+  departments: Department[];
   expiresInSeconds: number;
 }
 
@@ -33,22 +39,21 @@ interface TokenAnswer {
   refresh_token: string;
   refresh_token_expires_in: number;
   user_name: string;
-  departments: { id: string; name: string }[];
+  departments: Department[];
   access_token?: unknown;
   expires_in?: unknown;
 }
 
 const TOKEN_PATH = '/api/v1.2/mcp/token';
 const SIGN_OUT_PATH = '/api/v1.2/mcp/signout';
-// The whole request, from connecting to the last byte of the answer.
-const REQUEST_TIMEOUT_MS = 15_000;
 const CONNECT_TIMEOUT_MS = 5_000;
-const MAX_ANSWER_BYTES = 64 * 1024;
 const MAX_DETAIL_LENGTH = 200;
 const MAX_NAME_LENGTH = 100;
 const MAX_DEPARTMENTS = 200;
 // An access token is replaced this long before it expires, so a request never leaves with one about to end.
 const ACCESS_TOKEN_MARGIN_MS = 5 * 60_000;
+// The user's department list comes with every answer of the token endpoint. It is asked for again when it is older than this.
+const DEPARTMENTS_MAX_AGE_MS = 10 * 60_000;
 // The process that holds the lock file touches it this often, so a file left untouched for LOCK_STALE_MS belongs to a process that died.
 const LOCK_BEAT_MS = 5_000;
 const LOCK_STALE_MS = 30_000;
@@ -58,12 +63,12 @@ const LOCK_RETRY_MS = 100;
 const LOCK_TAKEN = new Set(['EEXIST', 'EPERM', 'EBUSY']);
 
 const NOT_SIGNED_IN = 'Not signed in to Glassix. Use the sign in tool first.';
-const UNEXPECTED_ANSWER = 'Glassix sent an answer the connector does not understand. Try again, or update the connector.';
 
 export class Session {
   private readonly accessTokens = new Map<string, { token: string; goodUntil: number }>();
   // The sign-in the cached access tokens came from. Another process may sign out, or sign in as someone else, at any time.
   private accessTokensOf: string | null = null;
+  private known: { signIn: string; departments: Department[]; at: number } | null = null;
   private last: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -117,10 +122,47 @@ export class Session {
     });
   }
 
+  // Glassix refused this access token, so the next request for the department gets a new one.
+  forgetAccessToken(departmentId: string, token: string): void {
+    if (this.accessTokens.get(departmentId)?.token === token) {
+      this.accessTokens.delete(departmentId);
+    }
+  }
+
+  // The kind of network address the sign-in was made over. Requests to the API leave over the same one, so Glassix sees every request of a sign-in come from one address.
+  async family(): Promise<Family | undefined> {
+    return (await this.readSaved())?.family;
+  }
+
+  // Tells one saved sign-in from another, and holds nothing of the token itself. Null when nothing is saved.
+  async signInId(): Promise<string | null> {
+    const saved = await this.readSaved();
+
+    return saved ? createHash('sha256').update(signInOf(saved.refreshToken)).digest('base64url') : null;
+  }
+
+  // The departments the signed-in user can work in.
+  async departments(): Promise<Department[]> {
+    return await this.knownDepartments() ?? this.oneAtATime(async () => {
+      const known = await this.knownDepartments();
+      if (known) {
+        return known;
+      }
+
+      const saved = await this.readSaved();
+      if (!saved) {
+        throw new UserError(NOT_SIGNED_IN, 'not_signed_in');
+      }
+
+      return identityOf(await this.refresh(saved)).departments;
+    });
+  }
+
   // Ends the sign-in at Glassix and removes it from the keychain. The keychain entry goes even when Glassix cannot be reached: a token nobody holds cannot be used.
   signOut(): Promise<'signed out' | 'not signed in' | 'removed here only'> {
     return this.oneAtATime(async () => {
       this.accessTokens.clear();
+      this.known = null;
       const saved = await this.readSaved();
       if (!saved) {
         await this.store.delete();
@@ -163,6 +205,16 @@ export class Session {
     return cached && cached.goodUntil > this.now() ? cached.token : null;
   }
 
+  private async knownDepartments(): Promise<Department[] | null> {
+    if (!this.known || this.now() - this.known.at >= DEPARTMENTS_MAX_AGE_MS) {
+      return null;
+    }
+
+    const saved = await this.readSaved();
+
+    return saved && signInOf(saved.refreshToken) === this.known.signIn ? this.known.departments : null;
+  }
+
   private async refresh(saved: Saved, departmentId?: string): Promise<TokenAnswer> {
     try {
       const body = { grant_type: 'refresh_token', refresh_token: saved.refreshToken, ...(departmentId ? { department_id: departmentId } : {}) };
@@ -195,6 +247,8 @@ export class Session {
     if (!isTokenAnswer(answer)) {
       throw new UserError(UNEXPECTED_ANSWER);
     }
+
+    this.known = { signIn: signInOf(refreshToken), departments: identityOf(answer).departments, at: this.now() };
 
     return answer;
   }
@@ -243,47 +297,10 @@ export function errorOf(status: number, body: unknown): UserError {
   }
 }
 
-// Posts over https to one host only. It never follows a redirect, so a refresh token cannot be sent anywhere but the host it came from.
 export function httpsPost(host: string): Post {
-  return (path, body, family) =>
-    new Promise((resolve, reject) => {
-      const text = JSON.stringify(body);
-      const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), Accept: 'application/json', 'User-Agent': 'glassix-mcp' };
-      // The certificate is always checked, whatever the environment says.
-      const call = request({ host, path, method: 'POST', family, agent: false, rejectUnauthorized: true, headers }, (response) => {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        response.on('data', (chunk: Buffer) => {
-          size += chunk.length;
-          if (size > MAX_ANSWER_BYTES) {
-            reject(new UserError(UNEXPECTED_ANSWER));
-            call.destroy();
-          } else {
-            chunks.push(chunk);
-          }
-        });
-        response.on('end', () => {
-          let parsed: unknown = null;
-          try {
-            parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-          } catch {
-            // Not JSON: the status alone decides.
-          }
+  const send = httpsSend(host);
 
-          resolve({ status: response.statusCode ?? 0, body: parsed });
-        });
-      });
-
-      const deadline = setTimeout(() => call.destroy(Object.assign(new Error('Timed out.'), { code: 'ETIMEDOUT' })), REQUEST_TIMEOUT_MS);
-      // A connection that closes before the answer is complete ends the call too. After a complete answer this changes nothing.
-      call.on('close', () => {
-        clearTimeout(deadline);
-        reject(unreachable(host, 'ECONNRESET'));
-      });
-      // The message names only the host and the error code: never the request, which carries the token.
-      call.on('error', (error: NodeJS.ErrnoException) => reject(unreachable(host, error.code)));
-      call.end(text);
-    });
+  return (path, body, family) => send({ method: 'POST', path, body, family });
 }
 
 // A sign-in is bound to the caller's IP address, and a computer with IPv4 and IPv6 can reach Glassix over either.
@@ -296,10 +313,6 @@ export async function pickFamily(host: string): Promise<Family> {
   }
 
   throw unreachable(host);
-}
-
-function unreachable(host: string, code?: string): UserError {
-  return new UserError(`Could not reach ${host}${code ? ` (${code})` : ''}. Check the internet connection and the workspace name.`, 'unreachable');
 }
 
 function connects(host: string, family: Family): Promise<boolean> {
@@ -315,21 +328,15 @@ function connects(host: string, family: Family): Promise<boolean> {
   });
 }
 
-// Names come from the workspace and end up in text the model reads: they are kept to one plain, short line each.
 // The part of a refresh token that stays the same through its rotations: everything before the secret.
 const signInOf = (refreshToken: string): string => refreshToken.slice(0, Math.max(0, refreshToken.lastIndexOf('.'))) || refreshToken;
 
 function identityOf(answer: TokenAnswer): Identity {
   return {
     userName: plainText(answer.user_name, MAX_NAME_LENGTH),
-    departments: answer.departments.slice(0, MAX_DEPARTMENTS).map(({ id, name }) => ({ id, name: plainText(name, MAX_NAME_LENGTH) })),
+    departments: answer.departments.slice(0, MAX_DEPARTMENTS).map(({ id, name }) => ({ id: plainText(id, MAX_NAME_LENGTH), name: plainText(name, MAX_NAME_LENGTH) })),
     expiresInSeconds: answer.refresh_token_expires_in,
   };
-}
-
-// Drops control, direction and invisible characters, and line breaks, and cuts the text to a length.
-function plainText(text: string, maxLength: number): string {
-  return text.replace(/\p{Cf}/gu, '').replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').trim().slice(0, maxLength);
 }
 
 function isTokenAnswer(value: unknown): value is TokenAnswer {
