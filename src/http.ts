@@ -1,0 +1,78 @@
+// The one way this server talks to Glassix: https to the workspace's host, and nowhere else.
+import { request } from 'node:https';
+import { UserError } from './config.js';
+
+export type Family = 4 | 6;
+
+export interface HttpRequest {
+  method: 'GET' | 'POST';
+  // Starts with "/". This server builds it from checked values. It is never an address taken from an answer.
+  path: string;
+  body?: unknown;
+  bearer?: string;
+  // The kind of network address to connect over. Left out, the system picks.
+  family?: Family;
+  timeoutMs?: number;
+  maxAnswerBytes?: number;
+}
+
+// Sends one request and returns the status with the parsed JSON answer (null when it is not JSON).
+export type Send = (request: HttpRequest) => Promise<{ status: number; body: unknown }>;
+
+export const UNEXPECTED_ANSWER = 'Glassix sent an answer the connector does not understand. Try again, or update the connector.';
+
+// The whole request, from connecting to the last byte of the answer.
+const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_ANSWER_BYTES = 64 * 1024;
+
+// Sends over https to one host only. It never follows a redirect, so a token cannot be sent anywhere but the host it came from.
+export function httpsSend(host: string): Send {
+  return ({ method, path, body, bearer, family, timeoutMs = REQUEST_TIMEOUT_MS, maxAnswerBytes = MAX_ANSWER_BYTES }) =>
+    new Promise((resolve, reject) => {
+      const text = body === undefined ? null : JSON.stringify(body);
+      const headers = {
+        Accept: 'application/json',
+        'User-Agent': 'glassix-mcp',
+        ...(text === null ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) }),
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      };
+      // The certificate is always checked, whatever the environment says.
+      const call = request({ host, path, method, family, agent: false, rejectUnauthorized: true, headers }, (response) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        response.on('data', (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > maxAnswerBytes) {
+            reject(new UserError('Glassix sent an answer that is too large for the connector. Ask for less at once.'));
+            call.destroy();
+          } else {
+            chunks.push(chunk);
+          }
+        });
+        response.on('end', () => {
+          let parsed: unknown = null;
+          try {
+            parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          } catch {
+            // Not JSON: the status alone decides.
+          }
+
+          resolve({ status: response.statusCode ?? 0, body: parsed });
+        });
+      });
+
+      const deadline = setTimeout(() => call.destroy(Object.assign(new Error('Timed out.'), { code: 'ETIMEDOUT' })), timeoutMs);
+      // A connection that closes before the answer is complete ends the call too. After a complete answer this changes nothing.
+      call.on('close', () => {
+        clearTimeout(deadline);
+        reject(unreachable(host, 'ECONNRESET'));
+      });
+      // The message names only the host and the error code: never the request, which carries a token.
+      call.on('error', (error: NodeJS.ErrnoException) => reject(unreachable(host, error.code)));
+      call.end(text ?? undefined);
+    });
+}
+
+export function unreachable(host: string, code?: string): UserError {
+  return new UserError(`Could not reach ${host}${code ? ` (${code})` : ''}. Check the internet connection and the workspace name.`, 'unreachable');
+}
