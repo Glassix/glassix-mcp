@@ -21,6 +21,7 @@ export function fake(departments: Department[], answerOf: (request: HttpRequest,
     signInId: async () => state.signIn,
     family: async () => 4 as const,
     departments: async () => state.departments,
+    userName: async () => 'dana@acme.example',
     accessToken: async (departmentId: string) => {
       if (!state.tokens.has(departmentId)) {
         state.tokens.set(departmentId, `token-${departmentId.slice(0, 4)}-${++state.minted}`);

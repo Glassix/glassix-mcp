@@ -88,7 +88,7 @@ test('an empty page that is not the last says so', async () => {
   const result = await run(glassix, 'search_conversations', { states: ['Open'] });
 
   assert.deepEqual([result.matches, result.hasMore, result.conversations], [39, true, []]);
-  assert.deepEqual(result.notes, ['This page is empty, but it is not the last: ask for the next page.']);
+  assert.deepEqual(result.notes, ['This page is empty although Glassix counted more matches. Ask for the next page once more; when that one is empty too, stop: the count includes conversations that cannot be shown.']);
 });
 
 test('search checks its input before anything is sent', async () => {
@@ -150,6 +150,7 @@ test('a conversation is read from the department it was listed in, with no searc
   assert.equal(result.department, 'Support');
   assert.deepEqual(result.messages, [{ at: '2026-12-03T10:00:00Z', text: 'Anyone?' }]);
   assert.equal(result.note, 'Only the newest 1 of 2 messages and events are shown.');
+  assert.equal((await run(glassix, 'get_conversation', { conversationId: 7, lastMessages: 1, messagesOnly: true })).note, 'Only the newest 1 messages and notes are shown, without the events.');
 });
 
 test('a conversation that was not listed before is looked for in every department', async () => {
@@ -172,7 +173,7 @@ test('the list by date sends the time frame in the form Glassix takes, and never
   assert.equal(result.nextPages, undefined);
   assert.deepEqual(queryOf(state.requests[0]!), { since: '01/01/2020 00:00:00:00', until: '31/01/2020 23:59:59:99', sortOrder: 'desc', ticketState: 'Open,Closed' });
 
-  // One department's answer keeps the order Glassix gave it, here newest first.
+  // A date alone as the end is the end of that day.
   await run(glassix, 'list_conversations_by_date', { since: '2020-01-01', until: '2020-01-31' });
   assert.equal(queryOf(state.requests[1]!).until, '31/01/2020 23:59:59:99');
   state.requests.length = 1;
@@ -262,10 +263,12 @@ test('a contact is taken from the department that has it, and one that no depart
   await assert.rejects(run(glassix, 'get_contact', { contactId: CONTACT }), (error: UserError) => error.code === 'not_found' && error.message === `No contact ${CONTACT} was found in your departments.`);
 });
 
-test('a later page keeps the order Glassix gave it', async () => {
-  const { glassix } = fake([SALES], () => ({ status: 200, body: { tickets: [ticket(9, '2026-12-09T10:00:00Z'), ticket(8, '2026-12-08T10:00:00Z')], paging: null } }));
+test('a page is put in the order that was asked for, which Glassix does not keep inside a page', async () => {
+  const { glassix } = fake([SALES], () => ({ status: 200, body: { tickets: [ticket(9, '2026-12-09T10:00:00Z'), ticket(7, '2026-12-07T10:00:00Z'), ticket(8, '2026-12-08T10:00:00Z')], paging: null } }));
+  const ids = async (args: Record<string, unknown>) => (await run(glassix, 'list_conversations_by_date', { department: 'Sales', ...args })).conversations.map((each: any) => each.id);
 
-  assert.deepEqual((await run(glassix, 'list_conversations_by_date', { page: 'abc', department: 'Sales' })).conversations.map((each: any) => each.id), [9, 8]);
+  assert.deepEqual(await ids({ since: '2026-12-01' }), [7, 8, 9]);
+  assert.deepEqual(await ids({ page: 'abc', newestFirst: true }), [9, 8, 7]);
 });
 
 test('several departments are listed by date together, in the order asked for', async () => {
@@ -277,20 +280,26 @@ test('several departments are listed by date together, in the order asked for', 
 
 test('users, tags and canned replies are read once and kept, and name their department only when several were asked', async () => {
   const lists: Record<string, unknown> = {
-    'users/allusers': [{ id: 'u1', UserName: 'dana@acme.example', type: 'AGENT', status: 'Online' }],
+    'users/allusers': [{ id: 'u1', UserName: 'dana@acme.example', type: 'AGENT', status: 'Online' }, { id: 'u2', UserName: 'noa@acme.example', fullName: 'Noa Levi', type: 'AGENT', status: 'Offline', teams: [{ teamName: 'West' }] }],
     'tenants/gettags': [{ name: 'vip', parentTags: [], allowAgent: true }],
-    'cannedreplies/getall': [{ id: 1, title: 'Welcome', text: 'Thank you for joining!', categoryName: 'Customers' }, { id: 2, title: 'Refund', text: 'Your REFUND is on its way.', categoryName: 'Orders' }],
+    'cannedreplies/getall': [{ id: 1, title: 'Welcome', text: 'Thank you for joining!', categoryName: 'Customers' }, { id: 2, title: 'Refund', text: 'Your REFUND is on its way.', categoryName: 'Orders', autoTags: ['new-customer'] }],
   };
   const { glassix, state } = fake([SALES, SUPPORT], (request) => ({ status: 200, body: lists[pathOf(request)] }));
 
-  assert.deepEqual((await run(glassix, 'list_users')).users, [
+  assert.deepEqual((await run(glassix, 'list_users', { search: 'ONLINE' })).users, [
     { department: 'Sales', id: 'u1', userName: 'dana@acme.example', status: 'Online' }, { department: 'Support', id: 'u1', userName: 'dana@acme.example', status: 'Online' },
   ]);
-  assert.deepEqual((await run(glassix, 'list_users', { department: 'Sales' })).users, [{ id: 'u1', userName: 'dana@acme.example', status: 'Online' }]);
-  assert.deepEqual((await run(glassix, 'list_tags', { department: 'Sales' })).tags, [{ name: 'vip' }]);
+  // One department is named once, at the top of the answer.
+  assert.deepEqual(await run(glassix, 'list_users', { department: 'Sales', search: 'west' }), { department: 'Sales', users: [{ id: 'u2', userName: 'noa@acme.example', fullName: 'Noa Levi', status: 'Offline', teams: ['West'] }] });
+  assert.deepEqual((await run(glassix, 'list_users', { department: 'Sales' })).users.length, 2);
+  // An id is not searched: it would match by accident.
+  assert.deepEqual((await run(glassix, 'list_users', { department: 'Sales', search: 'u2' })).users, []);
+  assert.deepEqual(await run(glassix, 'list_tags', { department: 'Sales' }), { department: 'Sales', tags: [{ name: 'vip' }] });
   assert.deepEqual((await run(glassix, 'list_canned_replies', { department: 'Sales' })).cannedReplies.map((each: any) => each.id), [1, 2]);
   assert.deepEqual((await run(glassix, 'list_canned_replies', { department: 'Sales', search: ' refund ' })).cannedReplies.map((each: any) => each.id), [2]);
   assert.deepEqual((await run(glassix, 'list_canned_replies', { department: 'Sales', search: 'customers' })).cannedReplies.map((each: any) => each.id), [1]);
+  // Only the title, the category and the text are searched.
+  assert.deepEqual((await run(glassix, 'list_canned_replies', { department: 'Sales', search: 'new-customer' })).cannedReplies, []);
 
   assert.deepEqual(state.requests.map((request) => `${pathOf(request)} ${request.bearer}`), [
     'users/allusers token-1111-1', 'users/allusers token-2222-2', 'tenants/gettags token-1111-1', 'cannedreplies/getall token-1111-1',
@@ -300,7 +309,7 @@ test('users, tags and canned replies are read once and kept, and name their depa
 test('my status is shown for each department', async () => {
   const { glassix } = fake([SALES, SUPPORT], (_, department) => ({ status: 200, body: department.id === SALES.id ? { status: 'Online', _status: 10, _doNotDisturb: false } : { status: 'Break', _status: 2, _doNotDisturb: true } }));
 
-  assert.deepEqual((await run(glassix, 'my_status')).statuses, [{ department: 'Sales', status: 'Online' }, { department: 'Support', status: 'Break', doNotDisturb: true }]);
+  assert.deepEqual((await run(glassix, 'my_status')).statuses, [{ department: 'Sales', status: 'Online', doNotDisturb: false }, { department: 'Support', status: 'Break', doNotDisturb: true }]);
 });
 
 test('no answer of any tool holds an access token, and what customers wrote arrives as plain text', async () => {
@@ -337,7 +346,30 @@ test('no answer of any tool holds an access token, and what customers wrote arri
 
 test('a tool used before signing in says to sign in', async () => {
   const { glassix } = fake([SALES]);
-  const signedOut: Pick<Glassix, 'departments'> = { departments: async () => Promise.reject(new UserError('Not signed in to Glassix. Use the sign in tool first.', 'not_signed_in')) };
+  const signedOut: Pick<Glassix, 'departments'> = { departments: async () => Promise.reject(new UserError('Not signed in to Glassix. Use sign_in first.', 'not_signed_in')) };
 
   await assert.rejects(READ_TOOLS[0]!.run(Object.assign(Object.create(glassix), signedOut) as Glassix, {}), (error: UserError) => error.code === 'not_signed_in');
+});
+
+test('a phone number is searched as digits, and a time frame that ends before it starts is refused here', async () => {
+  const { glassix, state } = fake([SALES], () => ({ status: 200, body: { tickets: [], totalCount: 0, hasMore: false } }));
+
+  await run(glassix, 'search_conversations', { phoneNumber: '+1 (555) 555-0123' });
+  assert.equal((state.requests[0]!.body as any).phoneNumber, '15555550123');
+
+  await assert.rejects(run(glassix, 'search_conversations', { phoneNumber: 'abc' }), /as digits/);
+  await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2026-12-10', until: '2026-12-01' }), /since is later than until/);
+  // An empty phone number is no filter.
+  await run(glassix, 'search_conversations', { phoneNumber: ' ' });
+  assert.equal('phoneNumber' in (state.requests.pop()!.body as object), false);
+  await assert.rejects(run(glassix, 'search_conversations', { since: '2026-12-20', until: '2026-12-01' }), /since is later than until/);
+  // One day is a time frame: it starts at the day's start and ends at its end.
+  await run(glassix, 'search_conversations', { since: '2026-12-01', until: '2026-12-01' });
+  assert.equal(state.requests.length, 2);
+});
+
+test('a conversation asked for in a department it is not in says where it was looked for', async () => {
+  const { glassix } = fake([SALES, SUPPORT], () => ({ status: 404, body: { message: 'No ticket was found with the ticketId: 9' } }));
+
+  await assert.rejects(run(glassix, 'get_conversation', { conversationId: 9, department: 'Support' }), (error: UserError) => error.message === 'No conversation 9 was found in the department Support. It may be in another department.');
 });
