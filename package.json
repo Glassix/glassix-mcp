@@ -1,0 +1,29 @@
+{
+  "name": "@glassix/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Glassix MCP connector: read, search and act on Glassix conversations from an AI assistant",
+  "license": "UNLICENSED",
+  "type": "module",
+  "bin": {
+    "glassix-mcp": "dist/src/index.js"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && node --test \"dist/test/*.test.js\""
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@napi-rs/keyring": "2.1.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "7.0.2"
+  }
+}

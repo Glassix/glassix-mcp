@@ -1,0 +1,173 @@
+#!/usr/bin/env node
+// Glassix MCP connector: an MCP server over stdio that an AI assistant starts on the user's computer.
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { AsyncEntry } from '@napi-rs/keyring';
+import { type Config, readConfig, UserError } from './config.js';
+import { SignIn } from './signin.js';
+import { httpsPost, pickFamily, Session, type Store } from './tokens.js';
+
+const KEYCHAIN_SERVICE = 'glassix-mcp';
+
+interface App {
+  config: Config;
+  session: Session;
+  signIn: SignIn;
+}
+
+// One keychain entry per workspace host, so a sign-in is only ever read for, and sent to, the host that issued it.
+function keychain(host: string): Store {
+  const run = async <T>(work: (entry: AsyncEntry) => Promise<T>): Promise<T> => {
+    try {
+      return await work(new AsyncEntry(KEYCHAIN_SERVICE, host));
+    } catch {
+      // The keychain's own error text is not passed on.
+      throw new UserError('The system keychain on this computer could not be used, so the Glassix sign-in cannot be saved or read.');
+    }
+  };
+
+  return {
+    get: () => run((entry) => entry.getPassword()),
+    set: (value) => run((entry) => entry.setPassword(value)),
+    delete: () => run(async (entry) => void (await entry.deleteCredential())),
+  };
+}
+
+// A wrong setting does not stop the server: every tool answers with what to fix.
+let app: App | UserError;
+try {
+  const config = readConfig(process.env);
+  const session = new Session(httpsPost(config.host), keychain(config.host), join(homedir(), '.glassix-mcp', `${config.host}.lock`));
+  app = { config, session, signIn: new SignIn(config, session, pickFamily) };
+} catch (error) {
+  app = error instanceof UserError ? error : new UserError('The Glassix MCP connector could not start.');
+}
+
+function tool(work: (app: App) => Promise<string>) {
+  return async () => {
+    try {
+      if (app instanceof UserError) {
+        throw app;
+      }
+
+      return { content: [{ type: 'text' as const, text: await work(app) }] };
+    } catch (error) {
+      if (!(error instanceof UserError)) {
+        // Only the kind of error goes to the log, never its text.
+        console.error('glassix-mcp: unexpected error', error instanceof Error ? error.name : typeof error);
+      }
+
+      const text = error instanceof UserError ? error.message : 'The Glassix MCP connector hit an unexpected error. Try again.';
+
+      return { content: [{ type: 'text' as const, text }], isError: true };
+    }
+  };
+}
+
+const place = ({ workspace, host, isDefaultDomain }: Config) =>
+  `the Glassix workspace "${workspace}"${isDefaultDomain ? '' : ` at ${host} (not glassix.com)`}`;
+
+function duration(seconds: number): string {
+  const [amount, unit] = seconds >= 2 * 86_400 ? [seconds / 86_400, 'days'] : seconds >= 2 * 3_600 ? [seconds / 3_600, 'hours'] : [seconds / 60, 'minutes'];
+
+  return `${Math.round(amount)} ${unit}`;
+}
+
+async function describeSignIn({ config, session, signIn }: App): Promise<string | null> {
+  const identity = await session.whoAmI();
+  if (!identity) {
+    return null;
+  }
+
+  signIn.lastFailure = null;
+
+  return [
+    `Signed in to ${place(config)} as ${identity.userName}.`,
+    `Departments: ${identity.departments.map((department) => department.name).join(', ')}.`,
+    `The sign-in lasts about ${duration(identity.expiresInSeconds)} more. After that the browser approval is needed again.`,
+  ].join('\n');
+}
+
+const server = new McpServer(
+  { name: 'glassix-mcp', title: 'Glassix MCP connector', version: '0.1.0' },
+  {
+    instructions:
+      'The user signs in to Glassix in their browser. Call sign_in, show the user the confirmation code it returns, and let them approve in the browser. Never ask the user for a password, an API key or a secret: the connector does not take any.',
+  },
+);
+
+server.registerTool(
+  'sign_in',
+  {
+    title: 'Sign in',
+    description:
+      'Sign in to Glassix through the browser. Opens the Glassix approval page and returns a confirmation code. Always show the code to the user: they press Allow only if the browser shows the same code. The sign-in finishes on its own once they approve; check it with who_am_i.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  tool(async (current) => {
+    if (!current.signIn.waitingMessage) {
+      try {
+        const signedIn = await describeSignIn(current);
+        if (signedIn) {
+          return `Already signed in.\n${signedIn}`;
+        }
+      } catch (error) {
+        // A sign-in that has ended, or one saved over a kind of network address that no longer connects, is the reason to start a new one. Anything else is reported.
+        if (!(error instanceof UserError && (error.code === 'invalid_grant' || error.code === 'unreachable'))) {
+          throw error;
+        }
+      }
+    }
+
+    return current.signIn.start();
+  }),
+);
+
+server.registerTool(
+  'who_am_i',
+  {
+    title: 'Who am I',
+    description: 'Show which Glassix user is signed in, in which workspace, and the departments they can work in.',
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  tool(async (current) => {
+    // The keychain is asked even while a sign-in waits here: another copy of the server may have signed in meanwhile.
+    const waiting = current.signIn.waitingMessage;
+    const signedIn = await describeSignIn(current).catch((error) => (waiting ? null : Promise.reject(error)));
+    if (signedIn) {
+      await current.signIn.cancel();
+      return signedIn;
+    }
+
+    if (current.signIn.waitingMessage) {
+      return `The sign-in is waiting for the approval in the browser.\n${current.signIn.waitingMessage}`;
+    }
+
+    const failure = current.signIn.lastFailure;
+
+    return `Not signed in to ${place(current.config)}.${failure ? ` The last sign-in did not finish: ${failure}` : ''} Use sign_in to sign in.`;
+  }),
+);
+
+server.registerTool(
+  'sign_out',
+  {
+    title: 'Sign out',
+    description: 'End the Glassix sign-in and remove it from this computer.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  tool(async (current) => {
+    await current.signIn.cancel();
+    const outcome = await current.session.signOut();
+
+    return {
+      'signed out': `Signed out of ${place(current.config)}.`,
+      'not signed in': `Nobody was signed in to ${place(current.config)}.`,
+      'removed here only': `The sign-in was removed from this computer, so it can no longer be used. Glassix could not be reached to end it there too; it expires on its own.`,
+    }[outcome];
+  }),
+);
+
+await server.connect(new StdioServerTransport());
