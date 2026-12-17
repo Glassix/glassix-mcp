@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.tgz
+*.log
+
+# Local settings: never committed
+.env
+.env.*
+.mcp.json
+.claude/
