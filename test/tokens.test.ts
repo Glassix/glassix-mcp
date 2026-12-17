@@ -106,6 +106,8 @@ test('who am I sends the saved refresh token over the saved family and saves the
   const identity = await session.whoAmI();
 
   assert.deepEqual(identity, { userName: 'dana@acme.example', departments: DEPARTMENTS, expiresInSeconds: 604_800 });
+  // The user name is kept with the departments, for the tools that take "me".
+  assert.equal(await session.userName(), 'dana@acme.example');
   assert.deepEqual(glassix.calls[1], { path: '/api/v1.2/mcp/token', body: { grant_type: 'refresh_token', refresh_token: 'gxmcp1.signin1.refresh-1' }, family: 6 });
   assert.equal(savedToken(store), 'gxmcp1.signin1.refresh-2');
 

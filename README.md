@@ -2,7 +2,7 @@
 
 An MCP server that lets an AI assistant, such as Claude, work with your Glassix conversations. It runs on your own computer, and you sign in through the browser with your normal Glassix login.
 
-Status: work in progress. It signs you in, reads (conversations, your inbox, contacts, users, tags, canned replies) and acts on conversations (send a message, add a note, assign, close, tag). It is not on npm yet, so for now it is built from this repository.
+Status: work in progress. It signs you in and reads conversations, your inbox, contacts, users, tags, canned replies and your own status. It changes conversations: it opens one, sends a message, adds a note, assigns, sets the state, the tags, the fields and the summary. It also sets your own status and sends an SMS or WhatsApp text without a conversation. It is not on npm yet, so for now it is built from this repository.
 
 ## What you need
 
@@ -36,6 +36,8 @@ Open Settings, Developer, Edit Config, and add the server to `claude_desktop_con
 }
 ```
 
+On Windows, write the path with forward slashes, such as `C:/Users/you/glassix-mcp/dist/src/index.js`: a single backslash is not valid in this file.
+
 Restart Claude Desktop.
 
 ## Add it to Claude Code
@@ -43,6 +45,8 @@ Restart Claude Desktop.
 ```
 claude mcp add glassix --env GLASSIX_WORKSPACE=your-workspace -- node /full/path/to/glassix-mcp/dist/src/index.js
 ```
+
+This adds it for the project you are in. Add `--scope user` to have it in every project.
 
 ## Settings
 
@@ -55,9 +59,9 @@ Both are environment variables that the MCP client passes to the server. No tool
 
 ## Signing in
 
-Ask your assistant to sign in to Glassix. The server opens the Glassix approval page in your browser and gives the assistant a six-digit confirmation code to show you. Press **Allow** only when the page shows the same code. If someone else started the sign-in, the codes differ. Afterwards, "who am I" shows which user is signed in.
+Ask your assistant to sign in to Glassix. The server opens the Glassix approval page in your browser and gives the assistant a six-digit confirmation code to show you, written as `123-456`. Press **Allow** only when the page shows the same code. If someone else started the sign-in, the codes differ. Afterwards, "who am I" shows which user is signed in.
 
-A sign-in lasts 7 days (12 hours for Glassix support staff). It also ends when your computer's IP address changes (another network, for example), when your password changes, when you are locked out, or when you sign out. Then the browser approval is needed again.
+A sign-in lasts 7 days (12 hours for Glassix support staff). It also ends when your computer's IP address changes (another network, for example), when your password changes, when you are locked out, or when you sign out. Then the browser approval is needed again. "Who am I" says how long the sign-in still lasts.
 
 ## Tools
 
@@ -68,13 +72,13 @@ A sign-in lasts 7 days (12 hours for Glassix support staff). It also ends when y
 | Sign out (`sign_out`) | Ends the sign-in at Glassix and removes it from this computer. |
 | Search conversations (`search_conversations`) | Finds conversations by text, phone number, email, owner, state, tags and opening date. 20 per department and page. |
 | My inbox (`my_inbox`) | Lists the open conversations that are waiting: yours, the unassigned ones, or all. |
-| Get conversation (`get_conversation`) | Reads one conversation with its messages, notes and events. |
+| Get conversation (`get_conversation`) | Reads one conversation with its messages, notes and events, or with the messages and notes only. |
 | List conversations by date (`list_conversations_by_date`) | Lists every conversation of a time frame of up to one month. |
 | Get contact (`get_contact`) | Reads a customer's contact: name, phone numbers, email addresses. |
-| List users (`list_users`) | Lists a department's users with their status, roles and teams. |
+| List users (`list_users`) | Lists a department's users with their status, roles and teams, or the ones that hold a text. |
 | List tags (`list_tags`) | Lists a department's tags. |
 | List canned replies (`list_canned_replies`) | Lists a department's canned replies, or the ones that hold a text. |
-| My status (`my_status`) | Shows your own status in each department. |
+| My status (`my_status`) | Shows your own status and Do Not Disturb, in one department or in each. |
 
 These tools change something in Glassix:
 
@@ -84,7 +88,7 @@ These tools change something in Glassix:
 | Add note (`add_note`) | Adds an internal note to a conversation. The customer never sees it. |
 | Create conversation (`create_conversation`) | Opens a conversation with one customer on WhatsApp, SMS or email. Nothing is sent to the customer unless the greeting is asked for. |
 | Set conversation state (`set_conversation_state`) | Closes, reopens, snoozes or sets as pending. |
-| Assign conversation (`assign_conversation`) | Gives a conversation to a user, to the next available agent, or to nobody. |
+| Assign conversation (`assign_conversation`) | Gives a conversation to a user, to you, to the next available agent, or to nobody. |
 | Add tags (`add_tags`) | Adds tags from the department's list. |
 | Remove tag (`remove_tag`) | Removes one tag. |
 | Set fields (`set_fields`) | Changes the subject and the numbered fields. |
@@ -99,18 +103,25 @@ Every tool works through the documented [Glassix public API](https://docs.glassi
 - Each tool that changes something is marked as such. An app that goes by these marks, such as Claude, asks you before the tool runs. Read what it is about to send, and to whom. Do not set these tools to run without asking.
 - A message that was sent cannot be taken back.
 - A change is sent once. If the connection breaks before Glassix answers, the tool says that it does not know whether the change was made, and does not send it again. The one exception is safe: when Glassix refuses the access token, it did nothing, and the change is sent again with a new token.
-- The server sends at most 10 messages to people in a minute and 100 in an hour, whatever it is asked.
-- A text that goes into Glassix may not hold characters that do not show or that turn the reading order around.
-- A change goes to the department the conversation is in. When the server has not seen the conversation before and you are in several departments, it reads the conversation first to find its department.
+- Each running copy of the server sends at most 10 messages to people in a minute and 100 in an hour, whatever it is asked. It does not send the same text to a conversation twice within a minute.
+- The greeting of a new conversation and the message about a change of state are the department's own texts. The assistant cannot show them to you before they go out. Afterwards they are in the conversation.
+- A text that goes into Glassix may not hold characters that do not show or that turn the reading order around. The tool names the character and its place. Lengths are counted as Glassix counts them, where most emoji are two characters.
+- Tags are written as the department spells them. A tag the department does not have, or keeps for its bots and automations, is refused, and so is removing a tag the conversation does not carry. When the department's list of tags cannot be read, no tag is added.
+- A change that is already so, such as closing a closed conversation or assigning it to its owner, is answered as such and not as an error. A closed conversation must be set to Open before anything else in it can change.
+- A change goes to the department the conversation is in. When the server has not seen the conversation since it started and you are in 2 to 20 departments, it reads the conversation first to find its department.
 - "Send message without a conversation" reports that Glassix accepted the message. That is not a delivery, and the server cannot find out later whether the message arrived.
-- Setting your status with no department sets it in every department you are in. Do Not Disturb stays as it was unless you say otherwise.
+- Setting your status with no department sets it in every department you are in, up to 20. Do Not Disturb stays as it was unless you say otherwise.
 - Files, buttons and message templates cannot be sent, and a conversation cannot be moved to another department or deleted.
 
 ### Departments
 
-The Glassix API answers for one department at a time. When you are in several, a tool that reads asks each of them and gives one answer, and names the department on every conversation. To ask one department only, name it: every tool takes a department, by its name or by its id as "who am I" shows it. When you are in more than one department, creating a conversation and sending a message without one need the department named. Two departments with the same name are told apart by their ids.
+The Glassix API answers for one department at a time. When you are in several, a tool that reads asks each of them and gives one answer, and names the department on every conversation. To ask one department only, name it: every tool that reads or changes something in Glassix takes a department, by its name, by its id, or the way "who am I" prints a name that several departments share: `Sales (id)`. When you are in more than one department, creating a conversation and sending a message without one need the department named. Two departments with the same name are told apart by their ids.
 
-A user in more than 20 departments names the department on every request.
+A user in more than 20 departments names the department on every request. The one exception is a conversation that an earlier answer returned since the server started: the server remembers where it was. Every answer names its department, so the assistant can give it back.
+
+### Times
+
+Times in the answers are in UTC. A time given to a tool without a zone is read as UTC, and a local time is given with its offset, such as `2026-12-01T09:00:00+02:00`. Tell the assistant your time zone when you ask for a time of day, to snooze a conversation until the morning for example.
 
 ### What the assistant gets
 
@@ -118,6 +129,7 @@ The tools return short answers, not everything Glassix holds:
 
 - A conversation in a list has its id, department, state, subject, owner, customers, channel, tags, dates and summary. Its messages come only with "get conversation".
 - A long message is cut at 4,000 characters, and an answer at about 60 KB. The answer says what was left out.
+- A note is given by its text. An event, such as a new owner, a tag or a changed field, is given by its kind, who did it and what changed. The ids and full names that Glassix keeps with it are left out.
 - A message that came as html only is read as text. Nothing inside a tag or a comment is passed on.
 - A file in a conversation is given by its name and kind. The address that opens the file is not passed on.
 - Technical details of a conversation, such as the customer's IP address and browser, are not passed on.
@@ -146,6 +158,22 @@ No token is ever written to a file or a log, and no tool returns one.
 - The sign-in uses OAuth with PKCE, so the code the browser carries is useless without a secret that never passes through the browser.
 - If you run several copies of the server on one computer (two assistants, for example), they share the sign-in and take turns using it.
 - It is meant for your own computer. On a computer that other people use at the same time, they can see the sign-in link while your browser opens, so do not sign in there.
+
+## Updating
+
+```
+git pull
+npm ci
+npm run build
+```
+
+Then restart the app that runs the server.
+
+## When something does not work
+
+- A tool answers "Set GLASSIX_WORKSPACE…" or "GLASSIX_BASE_DOMAIN must be…": the setting is in the `env` part of the app's MCP configuration. The same line is in the app's log of the server.
+- A tool answers that you are in too many departments: name the department in your request, by its name or its id.
+- A tool answers "Not signed in": ask the assistant to sign in. A sign-in also ends when your network changes.
 
 ## Development
 

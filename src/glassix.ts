@@ -1,4 +1,5 @@
 // The Glassix public API as the signed-in user. Every request serves one department, as the API works, so a question about several departments is one request to each.
+import { createHash } from 'node:crypto';
 import { UserError } from './config.js';
 import { plainText } from './format.js';
 import type { Method, Send } from './http.js';
@@ -33,7 +34,11 @@ const MAX_DETAIL_LENGTH = 300;
 const MAX_MESSAGES_A_MINUTE = 10;
 const MAX_MESSAGES_AN_HOUR = 100;
 const SUCCESS = [200, 201, 202, 204];
-const GUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+// Answers that mean Glassix did not do what was asked.
+const REFUSED = ['bad_request', 'forbidden', 'not_found', 'rate_limited'];
+// A department by its id, alone or the way the connector prints it after a name that several departments share: "Sales (id)".
+const BY_ID = /^(?:(.*\S)\s*\()?\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*\)?$/i;
+const SAME_TEXT_MS = 60_000;
 
 export function labelled(departments: Department[]): Place[] {
   const timesUsed = new Map<string, number>();
@@ -52,11 +57,11 @@ export class Glassix {
   // The sign-in that both of them belong to.
   private signIn: string | null = null;
   // When this server sent each message to a person, for the last hour.
-  private readonly messages: number[] = [];
+  private readonly messages: { at: number; key: string }[] = [];
 
   constructor(
     private readonly send: Send,
-    private readonly session: Pick<Session, 'accessToken' | 'departments' | 'family' | 'forgetAccessToken' | 'signInId'>,
+    private readonly session: Pick<Session, 'accessToken' | 'departments' | 'family' | 'forgetAccessToken' | 'signInId' | 'userName'>,
     private readonly now: () => number = Date.now,
   ) {}
 
@@ -75,11 +80,12 @@ export class Glassix {
       return all;
     }
 
-    const id = GUID.exec(wanted)?.[0].toLowerCase();
-    const name = plainText(wanted, 100).toLowerCase();
-    const matches = all.filter((department) => (id ? department.id.toLowerCase() === id : department.name.toLowerCase() === name));
+    // An id counts only when it is the whole text, or follows the department's own name. An id inside any other text is not taken as a department.
+    const [, itsName, id] = BY_ID.exec(wanted.trim()) ?? [];
+    const name = plainText(itsName ?? wanted, 100).toLowerCase();
+    const matches = all.filter((department) => (id ? department.id.toLowerCase() === id.toLowerCase() && (!itsName || department.name.toLowerCase() === name) : department.name.toLowerCase() === name));
     if (matches.length === 0) {
-      throw new UserError(`This user has no department "${plainText(wanted, 100)}". who_am_i lists the departments.`);
+      throw new UserError(`This user has no department "${plainText(wanted, 100).replaceAll('"', '\'')}". who_am_i lists the departments.`);
     }
 
     if (matches.length > 1) {
@@ -122,36 +128,66 @@ export class Glassix {
     }
   }
 
-  // A request that changes something. It is sent once: when the answer does not say whether Glassix made the change, the message says so, so that nobody repeats it blindly.
+  // A request that changes something. It is sent once. A refusal says that nothing was changed, before Glassix's own words.
+  // When the answer does not say whether Glassix made the change, the message says so, so that nobody repeats it blindly.
   async change(department: Department, request: ApiRequest): Promise<unknown> {
     try {
       return await this.call(department, request);
     } catch (error) {
-      throw error instanceof UserError && (error.code === 'unreachable' || error.code === 'unexpected')
-        ? new UserError(`${error.message.replace(/ Try again later\.$/, '')} It is not known whether Glassix made the change: check before trying again.`, error.code)
-        : error;
+      if (!(error instanceof UserError)) {
+        throw error;
+      }
+
+      if (error.code === 'unreachable' || error.code === 'unexpected') {
+        throw new UserError(`${error.message.replace(/ Try again later\.$/, '')} It is not known whether Glassix made the change: check before trying again.`, error.code);
+      }
+
+      throw REFUSED.includes(error.code) ? new UserError(error.message.replace(/^([^.:]*)([.:])/, '$1, so nothing was changed$2'), error.code) : error;
     }
+  }
+
+  // The signed-in user's user name: what "me" stands for.
+  async me(): Promise<string> {
+    const userName = (await this.session.userName()).trim();
+    if (!userName) {
+      throw new UserError('Glassix did not say who is signed in, so "me" cannot be used here. Give the user\'s user name or id.');
+    }
+
+    return userName;
   }
 
   // Counts one message that is about to go to a person, and refuses it past the limit.
-  countMessage(): void {
+  // With a text, it also refuses a message whose text was counted in the last minute: the same words to the same conversation, sent twice by mistake.
+  // The entry is returned so that a message Glassix refused can give its key back.
+  countMessage(text = ''): { key: string } {
+    // Only a fingerprint of the text is kept, not the text.
+    const key = text ? createHash('sha256').update(text).digest('base64') : '';
     const now = this.now();
-    while (this.messages.length > 0 && (this.messages[0] as number) <= now - 3_600_000) {
+    while (this.messages.length > 0 && (this.messages[0] as { at: number }).at <= now - 3_600_000) {
       this.messages.shift();
     }
 
-    if (this.messages.length >= MAX_MESSAGES_AN_HOUR || this.messages.filter((at) => at > now - 60_000).length >= MAX_MESSAGES_A_MINUTE) {
+    const lastMinute = this.messages.filter(({ at }) => at > now - SAME_TEXT_MS);
+    if (key && lastMinute.some((message) => message.key === key)) {
+      throw new UserError('This text was already given for this conversation less than a minute ago, so it was not sent again. Read the conversation to see whether the customer got it. To send the same text once more, wait a minute.', 'sent_twice');
+    }
+
+    if (this.messages.length >= MAX_MESSAGES_AN_HOUR || lastMinute.length >= MAX_MESSAGES_A_MINUTE) {
       throw new UserError(`The connector sends at most ${MAX_MESSAGES_A_MINUTE} messages to people in a minute and ${MAX_MESSAGES_AN_HOUR} in an hour, and that many were sent. Wait before sending more.`, 'rate_limited');
     }
 
-    this.messages.push(now);
+    const counted = { at: now, key };
+    this.messages.push(counted);
+
+    return counted;
   }
 
   // A list that is kept for a while after it was read.
-  listed(department: Department, path: string, maxAgeMs: number): Promise<unknown> {
+  // "isFresh" reads it anew, for when what was kept turned out to lack something.
+  listed(department: Department, path: string, maxAgeMs: number, isFresh = false): Promise<unknown> {
     const key = `${department.id} ${path}`;
     const kept = this.lists.get(key);
-    if (kept && kept.until > this.now()) {
+    if (!isFresh && kept && kept.until > this.now()) {
       return kept.value;
     }
 
@@ -239,15 +275,18 @@ export class Glassix {
 
   // Reads one thing that lives in a single department, such as a conversation. With no department named, the one it was last seen in is asked first, and then the others.
   async find<T>(what: string, wanted: string | undefined, read: (department: Place) => Promise<T>): Promise<{ department: Place; value: T }> {
+    const isElsewhere = (error: unknown) => error instanceof UserError && error.code === 'not_found';
     if (wanted?.trim()) {
       const [department] = await this.departments(wanted) as [Place];
-
-      return { department, value: await read(department) };
+      try {
+        return { department, value: await read(department) };
+      } catch (error) {
+        throw isElsewhere(error) ? new UserError(`No ${what} was found in the department ${department.label}. It may be in another department.`, 'not_found') : error;
+      }
     }
 
     const all = await this.all();
     const home = all.find((department) => department.id === this.homes.get(what));
-    const isElsewhere = (error: unknown) => error instanceof UserError && error.code === 'not_found';
     if (home) {
       try {
         return { department: home, value: await read(home) };
@@ -277,7 +316,8 @@ export class Glassix {
 // Turns a refusal of the public API into a message the user can act on. The API has several shapes for the reason, depending on the endpoint.
 export function apiError(status: number, body: unknown): UserError {
   const { message, ErrorMessage: errorMessage, Message: otherMessage, errors, title, serviceProviderError } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
-  const invalid = typeof errors === 'object' && errors !== null ? Object.values(errors).flat().filter((reason) => typeof reason === 'string').join(' ') : '';
+  // The same reason can come once for every field it is about.
+  const invalid = typeof errors === 'object' && errors !== null ? [...new Set(Object.values(errors).flat().filter((reason) => typeof reason === 'string'))].join(' ') : '';
   const reason = [invalid, message, errorMessage, otherMessage, title].find((text): text is string => typeof text === 'string' && text.trim().length > 0);
   // When a message could not be sent, the channel's own reason comes beside Glassix's.
   const provider = typeof serviceProviderError === 'string' && serviceProviderError.trim() ? ` (${plainText(serviceProviderError, MAX_DETAIL_LENGTH)})` : '';
@@ -289,7 +329,8 @@ export function apiError(status: number, body: unknown): UserError {
     case 401:
       return new UserError(`Glassix did not accept the sign-in for this department.${detail}`, 'unauthorized');
     case 403:
-      return new UserError(`This user is not allowed to do that in this department.${detail}`, 'forbidden');
+      // With no reason from Glassix, the refusal may come from the firewall in front of it and not from the user's role.
+      return new UserError(detail ? `This user is not allowed to do that in this department.${detail}` : 'Glassix refused the request (HTTP 403): this user may not be allowed to do that in this department, or the request holds a text that Glassix blocks.', 'forbidden');
     case 404:
       return new UserError(`Glassix did not find it.${detail}`, 'not_found');
     case 429:

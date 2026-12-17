@@ -46,7 +46,8 @@ export function httpsSend(host: string): Send {
         response.on('data', (chunk: Buffer) => {
           size += chunk.length;
           if (size > maxAnswerBytes) {
-            reject(new UserError('Glassix sent an answer that is too large for the connector. Ask for less at once.'));
+            // The request was carried out before its answer turned out too large, so for a change the outcome is not known.
+            reject(new UserError('Glassix sent an answer that is too large for the connector. Ask for less at once.', 'unexpected'));
             call.destroy();
           } else {
             chunks.push(chunk);

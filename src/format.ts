@@ -6,7 +6,11 @@ export type Json = Record<string, unknown>;
 // An answer is kept under this many bytes of JSON, so it fits in one tool result.
 const MAX_ANSWER_BYTES = 60_000;
 const MAX_LABEL_LENGTH = 200;
-const MAX_SUMMARY_LENGTH = 1_000;
+// As long as Glassix lets a summary be.
+const MAX_SUMMARY_LENGTH = 2_000;
+const MAX_FIELD_LENGTH = 1_000;
+const MAX_CHANGES = 20;
+const MAX_CHANGE_LENGTH = 500;
 const MAX_MESSAGE_LENGTH = 4_000;
 const MAX_REPLY_LENGTH = 2_000;
 const UNASSIGNED = '00000000-0000-0000-0000-000000000000';
@@ -15,14 +19,14 @@ const MAX_RAW_LENGTH = 100_000;
 const MAX_HTML_LENGTH = 1_000_000;
 // Lists inside one item, such as the tags of a conversation, are cut at this many.
 const MAX_INNER_ITEMS = 50;
-// Characters a reader does not see: control and format characters, and the selectors that can carry hidden data.
-const UNSEEN = /[\p{Cc}\p{Cf}\u{FE00}-\u{FE0D}\u{E0100}-\u{E01EF}]/gu;
-// Of those, a message keeps its line breaks and the two joiners that some scripts and emoji need.
-const KEPT = new Set(['\n', '\u{200C}', '\u{200D}']);
+// Characters a reader does not see: control and format characters, everything Unicode marks as ignorable (fillers, selectors, tag characters), and halves of a broken character.
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Cs}]/gu;
+// Of those, a message keeps its line breaks, the two joiners that some scripts and emoji need, and the two selectors that say whether a sign is drawn as an emoji.
+const KEPT = new Set(['\n', '\u{200C}', '\u{200D}', '\u{FE0E}', '\u{FE0F}']);
 
 // One plain, short line: for names, subjects and other labels.
 export function plainText(text: string, maxLength: number): string {
-  return text.slice(0, MAX_RAW_LENGTH).replace(/[\p{Cf}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu, '').replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').trim().slice(0, maxLength);
+  return text.slice(0, MAX_RAW_LENGTH).replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Cs}]/gu, '').replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').trim().slice(0, maxLength);
 }
 
 // Text that keeps its line breaks: for messages.
@@ -135,8 +139,15 @@ const channel = (value: unknown): string => (value === 'Undefined' ? '' : label(
 // An id of all zeros stands for "none".
 const id = (value: unknown): string => (value === UNASSIGNED ? '' : label(value, 40));
 const labels = (value: unknown): string[] => some(value).map((item) => label(item)).filter(Boolean);
+// A longer one-line text, such as a field. When it is cut, it says so.
+function longLabel(value: unknown, maxLength: number): string {
+  const whole = typeof value === 'string' ? plainText(value, MAX_RAW_LENGTH) : '';
+
+  return whole.length > maxLength ? `${whole.slice(0, maxLength)}… [${whole.length - maxLength} more characters cut]` : whole;
+}
 // Glassix sends year 1 for a date that has not happened, such as the closing time of an open conversation.
-const date = (value: unknown): string => (label(value, 40).startsWith('0001-') ? '' : label(value, 40));
+// Every time is shown to the second, in UTC, whatever fraction the endpoint gave.
+export const date = (value: unknown): string => (label(value, 40).startsWith('0001-') ? '' : label(value, 40).replace(/\.\d+(?=Z|[+-]\d|$)/, ''));
 
 // Leaves out everything empty, so an answer holds only what there is to read.
 function compact(value: Json): Json {
@@ -150,6 +161,13 @@ function ownerOf(owner: unknown): string {
   const { id: ownerId, UserName: userName } = object(owner);
 
   return label(userName) || id(ownerId) || 'unassigned';
+}
+
+// The owner's id is what search_conversations takes as a filter. It is left out when the owner is already shown by it.
+function ownerIdOf(owner: unknown): string {
+  const { id: ownerId, UserName: userName } = object(owner);
+
+  return label(userName) ? id(ownerId) : '';
 }
 
 function participantOf(participant: unknown): Json {
@@ -174,32 +192,110 @@ export function conversationOf(ticket: unknown, department: string): Json {
     state: label(source.state),
     subject: label(source.field1),
     owner: ownerOf(source.owner),
+    ownerId: ownerIdOf(source.owner),
     customers: participants.filter((participant) => object(participant).type !== 'User').map(participantOf).filter(hasContent),
     channel: channel(source.primaryProtocolType),
     tags: labels(source.tags),
     opened: date(source.open),
     lastActivity: date(source.lastActivity),
     closed: date(source.close),
-    summary: label(object(source.ticketSummary).value, MAX_SUMMARY_LENGTH),
+    summary: longLabel(object(source.ticketSummary).value, MAX_SUMMARY_LENGTH),
   });
 }
+
+// A text that is, or was meant to be, one of Glassix's records: it opens like one and names a field.
+const isRecord = (text: string): boolean => /^[^\p{L}\p{N}]*[[{]/u.test(text) && /"\s*:/.test(text);
+
+// A note's text field is a record that holds the start of the note. This reads the note from it, for a note that came without html.
+// A record that cannot be read is left out: shown as it is, it would pass on the ids inside it. A note that is plain words is shown.
+function noteText(text: unknown): string {
+  if (typeof text !== 'string') {
+    return '';
+  }
+
+  try {
+    const record: unknown = JSON.parse(text.slice(0, MAX_RAW_LENGTH));
+    if (typeof record !== 'object' || record === null || Array.isArray(record)) {
+      return text;
+    }
+
+    const inner = (record as Json).text;
+
+    return typeof inner === 'string' ? inner : '';
+  } catch {
+    return isRecord(text) ? '' : text;
+  }
+}
+
+// An event's text is Glassix's own record of it, as JSON. Only what a reader needs is taken from it: who did it, the new and the old value, and for a snooze the time.
+// Ids, full names and the addresses of files stay out.
+function eventOf(text: unknown): Json {
+  if (typeof text !== 'string' || !text.trim()) {
+    return {};
+  }
+
+  let record: unknown;
+  try {
+    record = JSON.parse(text.slice(0, MAX_RAW_LENGTH));
+  } catch {
+    // A record that cannot be read is left out whole: shown as it is, it would pass on the ids inside it. Plain words are shown.
+    return isRecord(text) ? {} : { text: cleanText(text, MAX_MESSAGE_LENGTH) };
+  }
+
+  if (typeof record !== 'object' || record === null) {
+    // A record wrapped once more as a text is still a record.
+    return typeof record === 'string' && isRecord(record) ? {} : { text: cleanText(text, MAX_MESSAGE_LENGTH) };
+  }
+
+  const value = (item: unknown, maxLength = MAX_FIELD_LENGTH): string =>
+    typeof item === 'string' ? cleanText(item, maxLength) : typeof item === 'number' || typeof item === 'boolean' ? String(item) : Array.isArray(item) ? labels(item).join(', ') : '';
+  if (Array.isArray(record)) {
+    // One change of the fields can name every field with its old and new text, so each is kept short.
+    return {
+      changes: record.slice(0, MAX_CHANGES).map((change) => {
+        const { fieldName, nextValue, previousValue } = object(change);
+
+        return compact({ field: label(fieldName), value: value(nextValue, MAX_CHANGE_LENGTH), previous: value(previousValue, MAX_CHANGE_LENGTH) });
+      }).filter(hasContent),
+    };
+  }
+
+  const { byUserName, toUserName, toUserId, nextValue, previousValue, awakeOn } = object(record);
+
+  return {
+    by: label(byUserName),
+    to: label(toUserName) || (toUserId === UNASSIGNED ? 'nobody' : ''),
+    value: value(nextValue),
+    previous: value(previousValue),
+    // Glassix writes this time in the department's own time zone, without naming it.
+    untilDepartmentTime: label(awakeOn, 40),
+  };
+}
+
+// A plain message, and the messages Glassix writes to the customer itself, such as the greeting and the closing message.
+const isToCustomer = (kind: unknown): boolean => typeof kind === 'string' && kind.endsWith('Message');
 
 function messageOf(transaction: unknown): Json {
   const { dateTime, type, text, html, status, fromParticipant, fromProtocolType, attachments } = object(transaction);
   const sender = object(fromParticipant);
-  const body = typeof text === 'string' && text.trim() ? text : typeof html === 'string' ? htmlToText(html) : '';
-  const isMessage = type === 'Message';
+  const isNote = type === 'Note';
+  const isMessage = isToCustomer(type);
+  const fromHtml = typeof html === 'string' && html.trim() ? htmlToText(html) : '';
+  // Glassix keeps a note whole in its html only.
+  const body = isNote ? fromHtml || noteText(text) : !isMessage ? '' : typeof text === 'string' && text.trim() ? text : fromHtml;
 
   return compact({
     at: date(dateTime),
     // A plain message is the usual case and is not labelled. A note is seen by agents only. The other kinds are events, such as a change of owner, and come from the system.
-    kind: isMessage ? '' : label(type),
+    kind: type === 'Message' ? '' : label(type),
     from: sender.type === 'User' ? compact({ agent: label(sender.userName) || label(sender.name) })
       : sender.type === 'Client' ? compact({ customer: label(sender.name) || label(sender.identifier) })
         : {},
-    channel: channel(fromProtocolType),
+    // The channel a customer wrote on. What an agent writes goes out on the conversation's channel.
+    channel: sender.type === 'Client' ? channel(fromProtocolType) : '',
     text: cleanText(body, MAX_MESSAGE_LENGTH),
-    // Whether a message reached the customer. Events have no such thing.
+    ...(isMessage || isNote ? {} : eventOf(text)),
+    // Where a message is on its way to the customer. Notes and events have no such thing.
     status: isMessage ? label(status) : '',
     // The file's name and kind only. Its address is a link that opens the file for anyone who holds it, so it stays out.
     attachments: some(attachments).map((attachment) => {
@@ -211,23 +307,27 @@ function messageOf(transaction: unknown): Json {
 }
 
 // One conversation with its messages, oldest first. When they do not all fit, the newest are kept.
-export function fullConversationOf(ticket: unknown, department: string, maxMessages: number): Json {
+export function fullConversationOf(ticket: unknown, department: string, maxMessages: number, isMessagesOnly = false): Json {
   const source = object(ticket);
-  const transactions = list(source.transactions);
+  const all = list(source.transactions);
+  const transactions = isMessagesOnly ? all.filter((transaction) => object(transaction).type === 'Note' || isToCustomer(object(transaction).type)) : all;
   const head = compact({
     ...conversationOf(source, department),
     agents: some(source.participants).filter((participant) => isPresent(participant) && object(participant).type === 'User').map(participantOf).filter(hasContent),
-    fields: compact(Object.fromEntries([2, 3, 4, 5, 6, 7, 8, 9, 10].map((number) => [`field${number}`, label(source[`field${number}`])]))),
+    fields: compact(Object.fromEntries([2, 3, 4, 5, 6, 7, 8, 9, 10].map((number) => [`field${number}`, longLabel(source[`field${number}`], MAX_FIELD_LENGTH)]))),
     uniqueArgument: label(source.uniqueArgument),
   });
   const shown = fit(transactions.slice(-maxMessages).map(messageOf), 'newest', MAX_ANSWER_BYTES - size(head)).kept;
   // Glassix itself returns only the newest messages of a very long conversation, and says how many there are.
-  const total = typeof source.transactionsCount === 'number' ? Math.max(source.transactionsCount, transactions.length) : transactions.length;
+  const total = typeof source.transactionsCount === 'number' ? Math.max(source.transactionsCount, all.length) : all.length;
+  const note = isMessagesOnly
+    ? shown.length < transactions.length || all.length < total ? `Only the newest ${shown.length} messages and notes are shown, without the events.` : ''
+    : shown.length < total ? `Only the newest ${shown.length} of ${total} messages and events are shown.` : '';
 
   return {
     ...head,
     messagesInConversation: total,
-    ...(shown.length < total ? { note: `Only the newest ${shown.length} of ${total} messages and events are shown.` } : {}),
+    ...(note ? { note } : {}),
     messages: shown,
   };
 }
@@ -281,7 +381,7 @@ export function cannedReplyOf(reply: unknown): Json {
 export function statusOf(status: unknown): Json {
   const { status: name, _doNotDisturb: doNotDisturb } = object(status);
 
-  return compact({ status: label(name), doNotDisturb: doNotDisturb === true ? true : undefined });
+  return compact({ status: label(name), doNotDisturb: typeof doNotDisturb === 'boolean' ? doNotDisturb : undefined });
 }
 
 const size = (value: unknown): number => Buffer.byteLength(JSON.stringify(value)) + 1;

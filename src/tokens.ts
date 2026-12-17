@@ -49,6 +49,8 @@ const SIGN_OUT_PATH = '/api/v1.2/mcp/signout';
 const CONNECT_TIMEOUT_MS = 5_000;
 const MAX_DETAIL_LENGTH = 200;
 const MAX_NAME_LENGTH = 100;
+// A user name is an email address, and is sent back to Glassix as it is, so it is never cut short of one.
+const MAX_USER_NAME_LENGTH = 254;
 const MAX_DEPARTMENTS = 200;
 // An access token is replaced this long before it expires, so a request never leaves with one about to end.
 const ACCESS_TOKEN_MARGIN_MS = 5 * 60_000;
@@ -62,13 +64,13 @@ const LOCK_RETRY_MS = 100;
 // On Windows, creating a file that another process is deleting at that moment fails with one of the last two.
 const LOCK_TAKEN = new Set(['EEXIST', 'EPERM', 'EBUSY']);
 
-const NOT_SIGNED_IN = 'Not signed in to Glassix. Use the sign in tool first.';
+const NOT_SIGNED_IN = 'Not signed in to Glassix. Use sign_in first.';
 
 export class Session {
   private readonly accessTokens = new Map<string, { token: string; goodUntil: number }>();
   // The sign-in the cached access tokens came from. Another process may sign out, or sign in as someone else, at any time.
   private accessTokensOf: string | null = null;
-  private known: { signIn: string; departments: Department[]; at: number } | null = null;
+  private known: { signIn: string; userName: string; departments: Department[]; at: number } | null = null;
   private last: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -189,6 +191,13 @@ export class Session {
     return run;
   }
 
+  // The signed-in user's user name. It comes with the departments.
+  async userName(): Promise<string> {
+    await this.departments();
+
+    return this.known?.userName ?? '';
+  }
+
   private async cachedAccessToken(departmentId: string): Promise<string | null> {
     if (this.accessTokens.size === 0) {
       return null;
@@ -248,7 +257,7 @@ export class Session {
       throw new UserError(UNEXPECTED_ANSWER);
     }
 
-    this.known = { signIn: signInOf(refreshToken), departments: identityOf(answer).departments, at: this.now() };
+    this.known = { signIn: signInOf(refreshToken), ...identityOf(answer), at: this.now() };
 
     return answer;
   }
@@ -333,7 +342,7 @@ const signInOf = (refreshToken: string): string => refreshToken.slice(0, Math.ma
 
 function identityOf(answer: TokenAnswer): Identity {
   return {
-    userName: plainText(answer.user_name, MAX_NAME_LENGTH),
+    userName: plainText(answer.user_name, MAX_USER_NAME_LENGTH),
     departments: answer.departments.slice(0, MAX_DEPARTMENTS).map(({ id, name }) => ({ id: plainText(id, MAX_NAME_LENGTH), name: plainText(name, MAX_NAME_LENGTH) })),
     expiresInSeconds: answer.refresh_token_expires_in,
   };
