@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { test } from 'node:test';
 import { UserError } from '../src/config.js';
-import { type CallbackResult, challengeOf, confirmationCode, listenForCallback, newSecret, SignIn } from '../src/signin.js';
+import { type CallbackResult, challengeOf, confirmationCode, listenForCallback, newLinkSecrets, newSecret, SignIn } from '../src/signin.js';
 
 // The worked example of RFC 7636, appendix B, and the confirmation codes the Glassix platform's own tests expect for it.
 const VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
@@ -27,6 +27,22 @@ test('a new secret is 43 unreserved characters and differs each time', () => {
 
   assert.match(secret, /^[A-Za-z0-9_-]{43}$/);
   assert.notEqual(newSecret(), secret);
+});
+
+test('the values of the sign-in link never hold a double hyphen', () => {
+  // The challenge of this verifier is Q7qtzvBRiZlL--r1sUpPIZAIk4QZzxc1_cpWve_qJKM.
+  const draws = ['verifier-number-164xxxxxxxxxxxxxxxxxxxxxxxx', VERIFIER, 'state--with-a-double-hyphen', 'state-with-single-hyphens'];
+
+  const secrets = newLinkSecrets(() => draws.shift()!);
+
+  assert.deepEqual(secrets, { verifier: VERIFIER, challenge: CHALLENGE, state: 'state-with-single-hyphens' });
+  assert.equal(draws.length, 0);
+
+  for (let count = 0; count < 2000; count++) {
+    const { verifier, challenge, state } = newLinkSecrets();
+    assert.equal(challenge, challengeOf(verifier));
+    assert.ok(!challenge.includes('--') && !state.includes('--'));
+  }
 });
 
 function get(url: string, headers: Record<string, string> = {}, method = 'GET'): Promise<{ status: number; text: string; headers: Record<string, unknown> }> {

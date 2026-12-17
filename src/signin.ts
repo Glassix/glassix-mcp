@@ -25,6 +25,23 @@ export const newSecret = (): string => randomBytes(32).toString('base64url');
 
 export const challengeOf = (verifier: string): string => createHash('sha256').update(verifier, 'ascii').digest('base64url');
 
+// The random values of one sign-in. The challenge and the state travel in the sign-in link, and a web firewall in front
+// of a site can read "--" in a link as the start of a SQL comment and block the page. So each is drawn again until it
+// has none; about one draw in a hundred repeats.
+export function newLinkSecrets(draw: () => string = newSecret): { verifier: string; challenge: string; state: string } {
+  const drawUntil = (isFit: (value: string) => boolean): string => {
+    let value = draw();
+    while (!isFit(value)) {
+      value = draw();
+    }
+    return value;
+  };
+
+  const verifier = drawUntil((value) => !challengeOf(value).includes('--'));
+  const state = drawUntil((value) => !value.includes('--'));
+  return { verifier, challenge: challengeOf(verifier), state };
+}
+
 // The six digits the consent page shows too: the first four bytes of the challenge's hash as a big-endian number, modulo 1,000,000.
 export function confirmationCode(challenge: string): string {
   const hash = Buffer.from(challenge, 'base64url');
@@ -158,9 +175,7 @@ export class SignIn {
 
     const { workspace, host, isDefaultDomain } = this.config;
     const family = await this.pickFamily(host);
-    const verifier = newSecret();
-    const challenge = challengeOf(verifier);
-    const state = newSecret();
+    const { verifier, challenge, state } = newLinkSecrets();
 
     const attempt = { message: '', close: () => undefined as void };
     const listener = await listenForCallback(state, this.timeoutMs, async (result) => {
