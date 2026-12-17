@@ -54,6 +54,13 @@ test('a request carries the department\'s access token and an encoded query, and
   assert.equal(state.requests[0]!.family, 4);
 });
 
+test('an answer with no content is a success, and an answer that is not plainly one is not', async () => {
+  const { glassix } = fake([SALES], (request) => ({ status: request.method === 'PUT' ? 204 : 207, body: null }));
+
+  assert.equal(await glassix.call(SALES, { method: 'PUT', path: 'users/setstatus', body: {} }), null);
+  await assert.rejects(glassix.call(SALES, { method: 'POST', path: 'tickets/create', body: {} }), (error: UserError) => error.code === 'unexpected');
+});
+
 test('an access token that Glassix ended is replaced once', async () => {
   const { glassix, state } = fake([SALES], () => ({ status: 200, body: 'fine' }));
   await glassix.call(SALES, { method: 'GET', path: 'users/getstatus' });
@@ -78,6 +85,7 @@ test('every refusal of the API becomes a message the user can act on, whatever s
   assert.equal(apiError(429, { ErrorMessage: 'Rate limit exceeded. Max requests count for this endpoint is 20 per minute.' }).message, 'The limit of requests to Glassix was reached. Wait a minute and try again.');
   assert.equal(apiError(429, { message: 'Rate limit exceeded' }).message, 'The hourly limit of this kind of request to Glassix was reached. Try again within the hour.');
   assert.equal(apiError(500, null).message, 'Glassix answered with an error (HTTP 500). Try again later.');
+  assert.equal(apiError(500, { message: 'The ticket could not be validated, so it was not created.' }).message, 'Glassix answered with an error (HTTP 500). Glassix said: The ticket could not be validated, so it was not created. Try again later.');
   assert.equal(apiError(400, { message: `line one\nline two ${'x'.repeat(500)}` }).message.length, 'Glassix did not accept the request. Glassix said: '.length + 300);
 });
 

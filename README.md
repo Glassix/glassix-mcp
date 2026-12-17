@@ -2,7 +2,7 @@
 
 An MCP server that lets an AI assistant, such as Claude, work with your Glassix conversations. It runs on your own computer, and you sign in through the browser with your normal Glassix login.
 
-Status: work in progress. Today it signs you in and reads: it searches conversations, shows your inbox, and reads conversations, contacts, users, tags and canned replies. The tools that act on conversations (send a message, assign, close) come next. It is not on npm yet, so for now it is built from this repository.
+Status: work in progress. It signs you in, reads (conversations, your inbox, contacts, users, tags, canned replies) and acts on conversations (send a message, add a note, assign, close, tag). It is not on npm yet, so for now it is built from this repository.
 
 ## What you need
 
@@ -76,11 +76,39 @@ A sign-in lasts 7 days (12 hours for Glassix support staff). It also ends when y
 | List canned replies (`list_canned_replies`) | Lists a department's canned replies, or the ones that hold a text. |
 | My status (`my_status`) | Shows your own status in each department. |
 
-Every tool reads through the documented [Glassix public API](https://docs.glassix.com), as you: it sees what your user may see, and nothing else. None of these tools changes anything in Glassix.
+These tools change something in Glassix:
+
+| Tool | What it does |
+|---|---|
+| Send message (`send_message`) | Sends a text message to the customer of a conversation, on the conversation's channel. |
+| Add note (`add_note`) | Adds an internal note to a conversation. The customer never sees it. |
+| Create conversation (`create_conversation`) | Opens a conversation with one customer on WhatsApp, SMS or email. Nothing is sent to the customer unless the greeting is asked for. |
+| Set conversation state (`set_conversation_state`) | Closes, reopens, snoozes or sets as pending. |
+| Assign conversation (`assign_conversation`) | Gives a conversation to a user, to the next available agent, or to nobody. |
+| Add tags (`add_tags`) | Adds tags from the department's list. |
+| Remove tag (`remove_tag`) | Removes one tag. |
+| Set fields (`set_fields`) | Changes the subject and the numbered fields. |
+| Set summary (`set_summary`) | Writes the conversation's summary. |
+| Set my status (`set_my_status`) | Sets your own status: Online, Offline or a break. |
+| Send message without a conversation (`send_message_without_conversation`) | Sends one SMS or WhatsApp text to one phone number. |
+
+Every tool works through the documented [Glassix public API](https://docs.glassix.com), as you: it sees and changes what your user may, and nothing else. A user with the read-only role can read and cannot change.
+
+### Changes
+
+- Each tool that changes something is marked as such. An app that goes by these marks, such as Claude, asks you before the tool runs. Read what it is about to send, and to whom. Do not set these tools to run without asking.
+- A message that was sent cannot be taken back.
+- A change is sent once. If the connection breaks before Glassix answers, the tool says that it does not know whether the change was made, and does not send it again. The one exception is safe: when Glassix refuses the access token, it did nothing, and the change is sent again with a new token.
+- The server sends at most 10 messages to people in a minute and 100 in an hour, whatever it is asked.
+- A text that goes into Glassix may not hold characters that do not show or that turn the reading order around.
+- A change goes to the department the conversation is in. When the server has not seen the conversation before and you are in several departments, it reads the conversation first to find its department.
+- "Send message without a conversation" reports that Glassix accepted the message. That is not a delivery, and the server cannot find out later whether the message arrived.
+- Setting your status with no department sets it in every department you are in. Do Not Disturb stays as it was unless you say otherwise.
+- Files, buttons and message templates cannot be sent, and a conversation cannot be moved to another department or deleted.
 
 ### Departments
 
-The Glassix API answers for one department at a time. When you are in several, a tool asks each of them and gives one answer, and names the department on every conversation. To ask one department only, name it: every tool takes a department, by its name or by its id as "who am I" shows it. Two departments with the same name are told apart by their ids.
+The Glassix API answers for one department at a time. When you are in several, a tool that reads asks each of them and gives one answer, and names the department on every conversation. To ask one department only, name it: every tool takes a department, by its name or by its id as "who am I" shows it. When you are in more than one department, creating a conversation and sending a message without one need the department named. Two departments with the same name are told apart by their ids.
 
 A user in more than 20 departments names the department on every request.
 
@@ -113,6 +141,7 @@ No token is ever written to a file or a log, and no tool returns one.
 
 - The server talks to one host only: your workspace address, over https. It does not follow redirects. A saved sign-in is only ever sent to the address that issued it. Every request of a sign-in leaves over the same kind of network address (IPv4 or IPv6) the sign-in was made over.
 - Subjects, names and messages are written by customers and other people, and an assistant reads them. They may hold text that tries to give the assistant instructions. The server tells the assistant to treat them as information only, removes characters that hide text, and takes nothing from them that decides where a request goes: the host, the paths and the department all come from your settings and your own sign-in.
+- Such a text could also try to make the assistant change something: send a message, or close a conversation. The server tells the assistant to change things only at your request, and marks every such tool so that an app that goes by the marks asks you first. That question is the real protection, so answer it with care.
 - During a sign-in it listens on `127.0.0.1`, on a free port, for the one answer from the approval page, and closes as soon as it has it or after 10 minutes.
 - The sign-in uses OAuth with PKCE, so the code the browser carries is useless without a secret that never passes through the browser.
 - If you run several copies of the server on one computer (two assistants, for example), they share the sign-in and take turns using it.

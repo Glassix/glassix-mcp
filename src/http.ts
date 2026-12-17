@@ -4,8 +4,10 @@ import { UserError } from './config.js';
 
 export type Family = 4 | 6;
 
+export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
+
 export interface HttpRequest {
-  method: 'GET' | 'POST';
+  method: Method;
   // Starts with "/". This server builds it from checked values. It is never an address taken from an answer.
   path: string;
   body?: unknown;
@@ -33,7 +35,8 @@ export function httpsSend(host: string): Send {
       const headers = {
         Accept: 'application/json',
         'User-Agent': 'glassix-mcp',
-        ...(text === null ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) }),
+        // A request that changes something says how long its body is, also when it has none.
+        ...(text === null ? (method === 'GET' ? {} : { 'Content-Length': 0 }) : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) }),
         ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
       };
       // The certificate is always checked, whatever the environment says.

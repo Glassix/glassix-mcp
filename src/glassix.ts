@@ -1,7 +1,7 @@
 // The Glassix public API as the signed-in user. Every request serves one department, as the API works, so a question about several departments is one request to each.
 import { UserError } from './config.js';
 import { plainText } from './format.js';
-import type { Send } from './http.js';
+import type { Method, Send } from './http.js';
 import type { Department, Session } from './tokens.js';
 
 // A department with the text that tells it apart: its name, and its id too when another department has the same name.
@@ -10,7 +10,7 @@ export interface Place extends Department {
 }
 
 export interface ApiRequest {
-  method: 'GET' | 'POST';
+  method: Method;
   // Below /api/v1.2/, without a leading slash. Built from checked values only.
   path: string;
   query?: Record<string, string>;
@@ -29,6 +29,10 @@ const PATH = /^[a-z]+(?:\/[a-z]+)*(?:\/[0-9a-f-]+)?$/i;
 export const MAX_DEPARTMENTS_AT_ONCE = 20;
 const MAX_REMEMBERED = 10_000;
 const MAX_DETAIL_LENGTH = 300;
+// A message that reaches a person cannot be taken back. The app's question to the user is the guard; these bound what a run of approved calls can send.
+const MAX_MESSAGES_A_MINUTE = 10;
+const MAX_MESSAGES_AN_HOUR = 100;
+const SUCCESS = [200, 201, 202, 204];
 const GUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 export function labelled(departments: Department[]): Place[] {
@@ -47,6 +51,8 @@ export class Glassix {
   private readonly lists = new Map<string, { value: Promise<unknown>; until: number }>();
   // The sign-in that both of them belong to.
   private signIn: string | null = null;
+  // When this server sent each message to a person, for the last hour.
+  private readonly messages: number[] = [];
 
   constructor(
     private readonly send: Send,
@@ -58,7 +64,7 @@ export class Glassix {
   async departments(wanted?: string): Promise<Place[]> {
     const all = await this.all();
     if (all.length === 0) {
-      throw new UserError('This user is in no department, so there is nothing to read.');
+      throw new UserError('This user is in no department, so there is nothing to work on.');
     }
 
     if (!wanted?.trim()) {
@@ -83,6 +89,15 @@ export class Glassix {
     return matches;
   }
 
+  // The single department something new is made in: the one that was named, or the user's only one.
+  async one(wanted?: string): Promise<Place> {
+    if (!wanted?.trim() && (await this.all()).length > 1) {
+      throw new UserError('This user is in more than one department. Name the department to use, by its name or id: who_am_i lists them.', 'department_needed');
+    }
+
+    return (await this.departments(wanted))[0] as Place;
+  }
+
   async call(department: Department, { method, path, query, body, maxAnswerBytes = MAX_API_ANSWER_BYTES }: ApiRequest): Promise<unknown> {
     if (!PATH.test(path)) {
       throw new Error('The path of a request is not one this server builds.');
@@ -93,7 +108,8 @@ export class Glassix {
       const bearer = await this.session.accessToken(department.id);
       const family = await this.session.family();
       const { status, body: answer } = await this.send({ method, path: fullPath, body, bearer, family, timeoutMs: API_TIMEOUT_MS, maxAnswerBytes });
-      if (status === 200) {
+      // Some endpoints answer a change with no content.
+      if (SUCCESS.includes(status)) {
         return answer;
       }
 
@@ -104,6 +120,31 @@ export class Glassix {
 
       this.session.forgetAccessToken(department.id, bearer);
     }
+  }
+
+  // A request that changes something. It is sent once: when the answer does not say whether Glassix made the change, the message says so, so that nobody repeats it blindly.
+  async change(department: Department, request: ApiRequest): Promise<unknown> {
+    try {
+      return await this.call(department, request);
+    } catch (error) {
+      throw error instanceof UserError && (error.code === 'unreachable' || error.code === 'unexpected')
+        ? new UserError(`${error.message.replace(/ Try again later\.$/, '')} It is not known whether Glassix made the change: check before trying again.`, error.code)
+        : error;
+    }
+  }
+
+  // Counts one message that is about to go to a person, and refuses it past the limit.
+  countMessage(): void {
+    const now = this.now();
+    while (this.messages.length > 0 && (this.messages[0] as number) <= now - 3_600_000) {
+      this.messages.shift();
+    }
+
+    if (this.messages.length >= MAX_MESSAGES_AN_HOUR || this.messages.filter((at) => at > now - 60_000).length >= MAX_MESSAGES_A_MINUTE) {
+      throw new UserError(`The connector sends at most ${MAX_MESSAGES_A_MINUTE} messages to people in a minute and ${MAX_MESSAGES_AN_HOUR} in an hour, and that many were sent. Wait before sending more.`, 'rate_limited');
+    }
+
+    this.messages.push(now);
   }
 
   // A list that is kept for a while after it was read.
@@ -170,6 +211,32 @@ export class Glassix {
     }
   }
 
+  // The department a change to one thing goes to: the one that was named, the user's only one, or the one the thing was last seen in.
+  // Otherwise it is looked up with a read first, so a change is never tried in a department the thing is not in.
+  async home(what: string, wanted: string | undefined, read: (department: Place) => Promise<unknown>): Promise<Place> {
+    const all = await this.all();
+    if (wanted?.trim() || all.length <= 1) {
+      return (await this.departments(wanted))[0] as Place;
+    }
+
+    const known = all.find((department) => department.id === this.homes.get(what));
+    if (known) {
+      return known;
+    }
+
+    const { department } = await this.find(what, undefined, read);
+    this.remember(what, department);
+
+    return department;
+  }
+
+  // Called when the thing turned out not to be in the department.
+  forget(what: string, department: Department): void {
+    if (this.homes.get(what) === department.id) {
+      this.homes.delete(what);
+    }
+  }
+
   // Reads one thing that lives in a single department, such as a conversation. With no department named, the one it was last seen in is asked first, and then the others.
   async find<T>(what: string, wanted: string | undefined, read: (department: Place) => Promise<T>): Promise<{ department: Place; value: T }> {
     if (wanted?.trim()) {
@@ -229,6 +296,6 @@ export function apiError(status: number, body: unknown): UserError {
         ? new UserError('The hourly limit of this kind of request to Glassix was reached. Try again within the hour.', 'rate_limited')
         : new UserError('The limit of requests to Glassix was reached. Wait a minute and try again.', 'rate_limited');
     default:
-      return new UserError(`Glassix answered with an error (HTTP ${status}). Try again later.`, 'unexpected');
+      return new UserError(`Glassix answered with an error (HTTP ${status}).${detail} Try again later.`, 'unexpected');
   }
 }
