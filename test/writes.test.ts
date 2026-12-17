@@ -364,6 +364,12 @@ test('a message without a conversation goes to one number, and the answer says i
   assert.deepEqual([state.requests[0]!.method, pathOf(state.requests[0]!), state.requests[0]!.body], ['POST', 'protocols/send', { protocolType: 'SMS', from: '15555550100', to: '15555550123', text: 'Your order is ready.' }]);
 });
 
+test('a message that the channel did not send is not reported as sent', async () => {
+  const { glassix } = world(() => ({ status: 200, body: { status: 'Failed', dateTime: '2026-12-03T10:00:00Z' } }));
+
+  await assert.rejects(run(glassix, 'send_message', { conversationId: 7, text: 'Hello', department: 'Support' }), (error: UserError) => error.code === 'not_sent' && error.message.includes('its status is Failed'));
+});
+
 test('a message that Glassix took with a problem is not reported as accepted', async () => {
   const { glassix } = fake([SALES], () => ({ status: 200, body: { status: 'Failed', errorMessage: 'Invalid number' } }));
 

@@ -276,10 +276,12 @@ export class Glassix {
 
 // Turns a refusal of the public API into a message the user can act on. The API has several shapes for the reason, depending on the endpoint.
 export function apiError(status: number, body: unknown): UserError {
-  const { message, ErrorMessage: errorMessage, Message: otherMessage, errors, title } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  const { message, ErrorMessage: errorMessage, Message: otherMessage, errors, title, serviceProviderError } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
   const invalid = typeof errors === 'object' && errors !== null ? Object.values(errors).flat().filter((reason) => typeof reason === 'string').join(' ') : '';
   const reason = [invalid, message, errorMessage, otherMessage, title].find((text): text is string => typeof text === 'string' && text.trim().length > 0);
-  const detail = reason ? ` Glassix said: ${plainText(reason, MAX_DETAIL_LENGTH)}` : '';
+  // When a message could not be sent, the channel's own reason comes beside Glassix's.
+  const provider = typeof serviceProviderError === 'string' && serviceProviderError.trim() ? ` (${plainText(serviceProviderError, MAX_DETAIL_LENGTH)})` : '';
+  const detail = reason ? ` Glassix said: ${plainText(reason, MAX_DETAIL_LENGTH)}${provider}` : '';
 
   switch (status) {
     case 400:

@@ -85,6 +85,8 @@ test('every refusal of the API becomes a message the user can act on, whatever s
   assert.equal(apiError(429, { ErrorMessage: 'Rate limit exceeded. Max requests count for this endpoint is 20 per minute.' }).message, 'The limit of requests to Glassix was reached. Wait a minute and try again.');
   assert.equal(apiError(429, { message: 'Rate limit exceeded' }).message, 'The hourly limit of this kind of request to Glassix was reached. Try again within the hour.');
   assert.equal(apiError(500, null).message, 'Glassix answered with an error (HTTP 500). Try again later.');
+  assert.equal(apiError(400, { message: 'The message was not sent', serviceProviderError: 'Unknown sender' }).message, 'Glassix did not accept the request. Glassix said: The message was not sent (Unknown sender)');
+  assert.equal(apiError(400, { message: 'The message was not sent', serviceProviderError: '' }).message, 'Glassix did not accept the request. Glassix said: The message was not sent');
   assert.equal(apiError(500, { message: 'The ticket could not be validated, so it was not created.' }).message, 'Glassix answered with an error (HTTP 500). Glassix said: The ticket could not be validated, so it was not created. Try again later.');
   assert.equal(apiError(400, { message: `line one\nline two ${'x'.repeat(500)}` }).message.length, 'Glassix did not accept the request. Glassix said: '.length + 300);
 });

@@ -100,6 +100,10 @@ export const WRITE_TOOLS: WriteTool[] = [
     async run(glassix, { text: message, ...conversation }) {
       const { department, value } = await change(glassix, conversation, 'POST', 'send', { body: { text: message }, reachesCustomer: true });
       const { status, dateTime: at } = object(value);
+      // Glassix keeps a message that its channel refused in the conversation, marked as failed.
+      if (status === 'Failed') {
+        throw new UserError('Glassix put the message in the conversation, but the channel did not send it to the customer: its status is Failed. On WhatsApp this happens when the customer has not written in the last 24 hours. Sending the same text again will most likely fail too.', 'not_sent');
+      }
 
       // The status is where the message is on its way to the customer. It starts as Pending.
       return done('Message sent.', conversation.conversationId, department, {
