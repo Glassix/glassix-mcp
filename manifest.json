@@ -15,6 +15,7 @@
   "homepage": "https://github.com/Glassix/glassix-mcp",
   "documentation": "https://github.com/Glassix/glassix-mcp#readme",
   "support": "https://github.com/Glassix/glassix-mcp/issues",
+  "privacy_policies": ["https://www.glassix.com/privacy-policy"],
   "keywords": ["glassix", "conversations", "customer service", "whatsapp", "sms", "inbox"],
   "server": {
     "type": "node",

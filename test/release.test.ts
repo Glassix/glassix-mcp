@@ -60,6 +60,10 @@ test('the manifest names no host but glassix.com and the repository on github.co
   assert.doesNotMatch(manifestText, /localhost|127\.0\.0\.1|:\d{2,5}\b/);
 });
 
+test('the manifest links to the Glassix privacy policy', () => {
+  assert.deepEqual(manifest.privacy_policies, ['https://www.glassix.com/privacy-policy']);
+});
+
 test('the package publishes in public, with provenance, from this repository', () => {
   assert.equal(pkg.private, undefined);
   assert.deepEqual(pkg.publishConfig, { access: 'public', provenance: true });
