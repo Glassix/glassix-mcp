@@ -8,3 +8,7 @@ dist/
 .env.*
 .mcp.json
 .claude/
+
+# The Claude Desktop extension that npm run bundle builds
+build/
+*.mcpb
