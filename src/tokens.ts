@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, stat, unlink, utimes, writeFile } from 'node:f
 import { connect } from 'node:net';
 import { dirname } from 'node:path';
 import { UserError } from './config.js';
-import { plainText } from './format.js';
+import { plainText, withoutSecrets } from './format.js';
 import { type Family, httpsSend, UNEXPECTED_ANSWER, unreachable } from './http.js';
 
 export type { Family };
@@ -298,7 +298,7 @@ export class Session {
 // Turns a refusal of the token endpoint, { error, error_description }, into a message the user can act on.
 export function errorOf(status: number, body: unknown): UserError {
   const { error, error_description: description } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
-  const detail = typeof description === 'string' && description ? ` Glassix said: ${plainText(description, MAX_DETAIL_LENGTH)}` : '';
+  const detail = typeof description === 'string' && description ? ` Glassix said: ${plainText(withoutSecrets(description), MAX_DETAIL_LENGTH)}` : '';
 
   switch (error) {
     case 'invalid_grant':

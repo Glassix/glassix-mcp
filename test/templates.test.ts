@@ -211,7 +211,7 @@ test('a template goes to a number without a conversation, on WhatsApp only', asy
 
   const result = await run(glassix, 'send_message_without_conversation', message);
 
-  assert.deepEqual(result, { done: 'Glassix accepted the message. That is not a delivery: whether it reached the phone is not known here.', department: 'Sales', status: 'Pending', template: 'order_ready (en_US)', text: ORDER_TEXT });
+  assert.deepEqual(result, { done: 'Glassix accepted the message. That is not a delivery: whether it reached the phone is not known here.', department: 'Sales', to: '15555550123', from: '15555550100', status: 'Pending', template: 'order_ready (en_US)', text: ORDER_TEXT });
   assert.deepEqual(changes(state.requests).map((request) => request.body), [{ protocolType: 'WhatsApp', from: '15555550100', to: '15555550123', text: ORDER_TEXT }]);
   await assert.rejects(run(glassix, 'send_message_without_conversation', message), (error: UserError) => error.code === 'sent_twice');
   await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, whatsAppTemplate: { ...ORDER, name: 'order_gone' } }), (error: UserError) => error.code === 'no_such_template');
@@ -224,4 +224,13 @@ test('the list of templates in one department is not read for another', async ()
   await run(glassix, 'list_whatsapp_templates', { whatsappBusinessAccountId: ACCOUNT, department: 'Support' });
 
   assert.deepEqual(state.requests.map((request) => request.bearer), ['token-1111-1', 'token-2222-2']);
+});
+
+test('the blanks of a value go out as the answer shows them', async () => {
+  const { glassix, state } = world();
+
+  const result = await run(glassix, 'send_message', { conversationId: 7, department: 'Support', whatsAppTemplate: { ...ORDER, parameters: ['  Dana  ', 'A  B', 'the   shop '] } });
+
+  assert.equal(result.text, 'Hi Dana, your order A B is ready.\nPick it up at the shop.');
+  assert.equal((state.requests.at(-1)!.body as { text: string }).text, result.text);
 });

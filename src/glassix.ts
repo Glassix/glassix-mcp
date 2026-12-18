@@ -2,7 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { UserError } from './config.js';
-import { plainText } from './format.js';
+import { editDistance, plainText, withoutSecrets } from './format.js';
 import { UNEXPECTED_ANSWER } from './http.js';
 import type { Method, Send } from './http.js';
 import type { Department, Session } from './tokens.js';
@@ -55,6 +55,17 @@ const stopIfCancelled = (): void => {
 const BY_ID = /^(?:(.*\S)\s*\()?\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*\)?$/i;
 const SAME_TEXT_MS = 60_000;
 // A name as it is compared: without letter case, and with the apostrophes and quote marks that keyboards and phones put in place of the plain ones.
+// The departments whose names are close to a name that none has: a slip of the hand, or a part of the name. A sentence that names up to five, or nothing.
+function closeNames(asked: string, all: Place[]): string {
+  const close = asked.length < 3 ? [] : all
+    .map((department) => ({ department, name: folded(department.name) }))
+    .filter(({ name }) => name.includes(asked) || (name.length >= 3 && asked.includes(name)) || editDistance(name, asked, 2) <= 2)
+    .sort((one, other) => editDistance(one.name, asked, 50) - editDistance(other.name, asked, 50))
+    .slice(0, 5);
+
+  return close.length > 0 ? `Close names: ${close.map(({ department }) => department.label).join(', ')}. ` : '';
+}
+
 const folded = (name: string): string => name.toLowerCase().replace(/[\u2018\u2019\u02BC\u05F3\u0060\u00B4]/g, '\'').replace(/[\u201C\u201D\u05F4]/g, '"');
 
 export function labelled(departments: Department[]): Place[] {
@@ -110,7 +121,7 @@ export class Glassix {
       // A name and an id that disagree are never resolved to either. Saying whose id it is saves a look through the list.
       throw new UserError(ofId
         ? `"${shown}" gives a name and an id that do not belong to one department: that id is the department ${ofId.label}. Give the name or the id of the one you mean.`
-        : `This user has no department "${shown}". Give a department's whole name or its whole id: who_am_i lists the departments.`);
+        : `This user has no department "${shown}". ${closeNames(name, all)}Give a department's whole name or its whole id: who_am_i lists the departments.`);
     }
 
     if (matches.length > 1) {
@@ -163,7 +174,7 @@ export class Glassix {
 
       // Glassix can end an access token before its time, for example when the user's sessions are ended. One new token is tried.
       if (status !== 401 || attempt === 2) {
-        throw apiError(status, answer);
+        throw apiError(status, answer, [bearer]);
       }
 
       this.session.forgetAccessToken(department.id, bearer);
@@ -235,7 +246,7 @@ export class Glassix {
   // Counts one message that is about to go to a person, and refuses it past the limit.
   // With a text, it also refuses a message whose text was counted in the last minute: the same words and files to the same conversation, sent twice by mistake.
   // The entry is returned so that a message Glassix refused can give its key back.
-  countMessage(text = ''): { key: string } {
+  countMessage(text = '', to: 'conversation' | 'number' = 'conversation'): { key: string } {
     // Only a fingerprint of the text is kept, not the text.
     const key = text ? createHash('sha256').update(text).digest('base64') : '';
     const now = this.now();
@@ -245,11 +256,20 @@ export class Glassix {
 
     const lastMinute = this.messages.filter(({ at }) => at > now - SAME_TEXT_MS);
     if (key && lastMinute.some((message) => message.key === key)) {
-      throw new UserError('This message was already given for this conversation less than a minute ago, so it was not sent again. Read the conversation to see whether the customer got it. To send the same message once more, wait a minute.', 'sent_twice');
+      throw new UserError(to === 'number'
+        ? 'This message was already given for this number less than a minute ago, so it was not sent again. Glassix cannot tell whether the first one arrived. To send the same message once more, wait a minute.'
+        : 'This message was already given for this conversation less than a minute ago, so it was not sent again. Read the conversation to see whether the customer got it. To send the same message once more, wait a minute.', 'sent_twice');
     }
 
-    if (this.messages.length >= MAX_MESSAGES_AN_HOUR || lastMinute.length >= MAX_MESSAGES_A_MINUTE) {
-      throw new UserError(`The connector sends at most ${MAX_MESSAGES_A_MINUTE} messages to people in a minute and ${MAX_MESSAGES_AN_HOUR} in an hour, and that many were sent. Wait before sending more.`, 'rate_limited');
+    // Each limit is named with how long to wait: a minute and an hour are not the same answer to the user.
+    if (this.messages.length >= MAX_MESSAGES_AN_HOUR) {
+      const next = new Date((this.messages[0] as { at: number }).at + 3_600_000).toISOString().replace(/:\d\d\.\d+Z$/, 'Z');
+
+      throw new UserError(`The connector sends at most ${MAX_MESSAGES_AN_HOUR} messages to people in an hour, and that many were sent in the last hour, so this one was not sent. The next one can go after ${next} (UTC).`, 'rate_limited');
+    }
+
+    if (lastMinute.length >= MAX_MESSAGES_A_MINUTE) {
+      throw new UserError(`The connector sends at most ${MAX_MESSAGES_A_MINUTE} messages to people in a minute, and that many were sent in the last minute, so this one was not sent. Wait a minute before sending more. It also sends at most ${MAX_MESSAGES_AN_HOUR} in an hour.`, 'rate_limited');
     }
 
     const counted = { at: now, key };
@@ -422,17 +442,17 @@ function providerReason(text: string): string {
 }
 
 // Turns a refusal of the public API into a message the user can act on. The API has several shapes for the reason, depending on the endpoint.
-export function apiError(status: number, body: unknown): UserError {
+export function apiError(status: number, body: unknown, own: string[] = []): UserError {
   const { message, ErrorMessage: errorMessage, errorMessage: itsMessage, Message: otherMessage, errors, title, error: errorText, serviceProviderError } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
   // The same reason can come once for every field it is about.
   const invalid = typeof errors === 'object' && errors !== null ? [...new Set(Object.values(errors).flat().filter((reason) => typeof reason === 'string'))].join(' ') : '';
   const reason = [invalid, message, errorMessage, itsMessage, otherMessage, title, errorText].find((text): text is string => typeof text === 'string' && text.trim().length > 0);
   // When a message could not be sent, the channel's own reason comes beside Glassix's.
   // The provider's words are another party's text. They are quoted and named, so that they cannot be read as the connector's own.
-  const said = typeof serviceProviderError === 'string' ? plainText(providerReason(serviceProviderError), MAX_DETAIL_LENGTH).replaceAll('"', '\'') : '';
+  const said = typeof serviceProviderError === 'string' ? plainText(withoutSecrets(providerReason(serviceProviderError), own), MAX_DETAIL_LENGTH).replaceAll('"', '\'') : '';
   // A provider's "invalid token" reads like a broken sign-in. It is the department's channel that its provider refuses, so that is said.
   const provider = said ? ` (the channel's provider said: "${said}"; that is about the department's channel at its provider, not about the user's sign-in)` : '';
-  const detail = reason ? ` Glassix said: ${plainText(reason, MAX_DETAIL_LENGTH)}${provider}` : '';
+  const detail = reason ? ` Glassix said: ${plainText(withoutSecrets(reason, own), MAX_DETAIL_LENGTH)}${provider}` : '';
 
   switch (status) {
     case 400:

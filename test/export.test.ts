@@ -116,6 +116,8 @@ test('the options asked for go to Glassix, and the department named is used with
 
   assert.deepEqual(state.requests.map((request) => [request.method, pathOf(request), request.body]), [
     ['POST', 'tickets/html/7', { includeDetails: false, includeNotes: true, replaceContentId: true, showParticipantType: true, includeConversationLink: false }],
+    // Once the file is saved, the conversation is read to say whether it is the copy that a move closed.
+    ['GET', 'tickets/get/7', undefined],
   ]);
   assert.equal(result.holds, 'messages, internal notes, images');
 });
@@ -242,4 +244,18 @@ test('the export folder cannot be the home folder or a drive, and a wrong settin
   }
 
   assert.equal(state.requests.length, 0);
+});
+
+test('an export of the copy that a move closed says where the conversation goes on', async () => {
+  const { glassix } = fake([SALES, SUPPORT], (request) => (pathOf(request) === 'tickets/get/7'
+    ? { status: 200, body: { ...ticket(7), state: 'Closed', movedToTicketId: 9, movedToDepartmentId: SALES.id } }
+    : { status: 200, body: null, file: { bytes: Buffer.from(HTML, 'utf8'), contentType: 'text/html; charset=utf-8' } }));
+
+  const result = await run(glassix, { conversationId: 7, format: 'HTML', department: 'Support' }, { folder: await folder() });
+  assert.match(result.note, /Conversation 7 is the copy that a move closed: it goes on as conversation 9, in the department 11111111-1111-4111-8111-111111111111, and what was written after the move is not in this file\./);
+
+  // Any other conversation has no such word, and a read that fails after the file was saved fails nothing.
+  assert.ok(!/move/.test((await run(world().glassix, { conversationId: 7, format: 'HTML', department: 'Support' }, { folder: await folder() })).note));
+  const unread = fake([SALES, SUPPORT], (request) => (pathOf(request) === 'tickets/get/7' ? { status: 500, body: null } : { status: 200, body: null, file: { bytes: PDF, contentType: 'application/pdf' } }));
+  assert.equal((await run(unread.glassix, { conversationId: 7, format: 'PDF', department: 'Support' }, { folder: await folder() })).done, 'Conversation exported as PDF.');
 });

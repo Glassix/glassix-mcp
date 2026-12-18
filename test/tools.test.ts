@@ -575,10 +575,33 @@ test('on the last page the count is no more than the pages can hold, and 00 befo
 
 test('a search by state that Glassix fails on says the way around, and another failed search does not', async () => {
   const failing = () => fake([SUPPORT], () => ({ status: 500, body: null })).glassix;
-  const around = /^Glassix answered with an error \(HTTP 500\)\. Glassix fails on some searches by state over a long time frame\. If it fails again, give since as a recent time, such as a month back, or search without states and read each conversation's state\. my_inbox lists the conversations that are open now without a search\.$/;
+  const around = /^Glassix answered with an error \(HTTP 500\)\. Note from the connector: Glassix fails on some searches by state over a long time frame\. If it fails again, search without states: each conversation in the answer shows its state\. Or give since as a recent time, such as a month back, and tell the user that conversations opened before that time are then left out\. my_inbox lists the conversations that are open now without a search\.$/;
 
   // The states alone are enough to fail, with or without dates.
   await assert.rejects(run(failing(), 'search_conversations', { states: ['Open'] }), (error: UserError) => error.code === 'unexpected' && around.test(error.message));
   await assert.rejects(run(failing(), 'search_conversations', { states: ['Open'], until: '2026-12-16' }), (error: UserError) => around.test(error.message));
   await assert.rejects(run(failing(), 'search_conversations', { until: '2026-12-16' }), (error: UserError) => error.code === 'unexpected' && /Try again later\.$/.test(error.message) && !/by state/.test(error.message));
+  // Glassix's own words end before the connector's begin.
+  const worded = fake([SUPPORT], () => ({ status: 500, body: { message: 'Error in search' } })).glassix;
+  await assert.rejects(run(worded, 'search_conversations', { states: ['Open'] }), /Glassix said: Error in search\. Note from the connector: Glassix fails/);
+});
+
+test('a time frame that is a day too long is answered with the latest end that is taken', async () => {
+  const { glassix } = fake([SALES], () => ({ status: 200, body: { tickets: [] } }));
+
+  // "From the 17th to the 17th" is a month and a day, since a date alone as until takes in that whole day.
+  await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2026-03-17', until: '2026-04-17' }),
+    (error: UserError) => error.message === 'since and until are more than one month apart. Give a time frame of up to one calendar month: with this since, until can be at most 2026-04-17T00:00:00Z, or the date 2026-04-16 alone, since a date alone takes in that whole day. Go over a longer period one month at a time.');
+  // Followed, the advice is taken.
+  await run(glassix, 'list_conversations_by_date', { since: '2026-03-17', until: '2026-04-16' });
+  await run(glassix, 'list_conversations_by_date', { since: '2026-03-17', until: '2026-04-17T00:00:00Z' });
+  await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2020-01-01' }), /more than one month apart: with no until, the time frame ends now\. /);
+});
+
+test('an inbox that holds more than it shows says how to see the rest', async () => {
+  const { glassix } = fake([SALES], () => ({ status: 200, body: { tickets: [], hasMore: true } }));
+
+  assert.match((await run(glassix, 'my_inbox', { limit: 1 })).notes.at(-1), /ask again with a higher limit, up to 100\.$/);
+  assert.match((await run(glassix, 'my_inbox', { limit: 100 })).notes.at(-1), /search_conversations with states Open has pages\.$/);
+  assert.equal((await run(fake([SALES], () => ({ status: 200, body: { tickets: [], hasMore: false } })).glassix, 'my_inbox')).notes, undefined);
 });

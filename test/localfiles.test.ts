@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, linkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, linkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, parse } from 'node:path';
 import { after, test } from 'node:test';
@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { setting, UserError } from '../src/config.js';
 import type { Glassix } from '../src/glassix.js';
 import type { HttpRequest } from '../src/http.js';
-import { folderOf, MAX_LOCAL_FILE_BYTES, problemInName, readLocalFile } from '../src/localfiles.js';
+import { folderOf, formOf, isEveryday, MAX_LOCAL_FILE_BYTES, problemInName, readLocalFile } from '../src/localfiles.js';
 import { WRITE_TOOLS } from '../src/writes.js';
 import { fake, SALES, SUPPORT } from './fake.js';
 
@@ -142,8 +142,8 @@ test('only a plain name inside the folder is taken: no path, no parent, no hidde
     ['run.exe', /Only these kinds/], ['archive.zip', /Only these kinds/], ['page.html', /Only these kinds/], ['no ending', /The name has no ending, such as \.pdf, that says what kind of file it is\. Only these kinds/], ['x'.repeat(256) + '.pdf', /too long/],
   ] as const) {
     assert.match(problemInName(name) ?? '', why, name);
-    // The tool refuses it when its input is checked.
-    await assert.rejects(run(glassix, 'send_message', { ...here, localFiles: [name] }), z.ZodError, name);
+    // The tool refuses it when its input is checked. A name whose only fault is a missing ending is refused where the folder is read, with the files it could be.
+    await assert.rejects(run(glassix, 'send_message', { ...here, localFiles: [name] }), name === 'no ending' ? (error: UserError) => error.code === 'local_file' && why.test(error.message) && error.message.endsWith('Nothing was sent.') : z.ZodError, name);
   }
 
   assert.equal(problemInName('brochures/שלט.png'), undefined);
@@ -294,4 +294,56 @@ test('a folder setting that cannot be used says what is wrong with it, without t
 
   // Off is said as the export says it: the extension's setting first, and that nothing was sent.
   await assert.rejects(folderOf(undefined), (error: UserError) => error.code === 'files_off' && /the Glassix extension's settings in Claude Desktop, or adds the setting GLASSIX_FILES_FOLDER/.test(error.message) && error.message.endsWith('Nothing was sent.'));
+});
+
+test('close names are found for a name without its ending, for a slip of the hand and one folder down, the closest first', async () => {
+  const box = join(root, 'office');
+  for (const name of ['Contract.pdf', 'Contract Cohen.pdf', 'Contract Cohen v2.pdf', 'Contract Cohen FINAL.pdf', 'Contract Levi.pdf', 'Contract Levi v2.pdf', 'Contract Levi v3.pdf', '~$Contract.docx', 'Old versions/Terms 2024.pdf']) {
+    put(join(box, ...name.split('/')), PDF);
+  }
+
+  const { glassix, state } = world(box);
+  const refused = (name: string) => run(glassix, 'send_message', { ...here, localFiles: [name] }).then(() => '', (error: UserError) => error.message);
+
+  // A name without its ending is how people say a file's name. It is still not a file to send, and the files it could be are offered.
+  assert.match(await refused('Contract Cohen'), /^"Contract Cohen": The name has no ending, such as \.pdf, .* Nothing was sent\. It has "Contract Cohen\.pdf", "Contract Cohen v2\.pdf", "Contract\.pdf", "Contract Cohen FINAL\.pdf": ask the user whether one of them is the file they mean\.$/);
+  // A letter left out: the file that is one letter away comes before the one whose name is only a part of it.
+  assert.match(await refused('Contract Cohn.pdf'), /Nothing was sent\. It has "Contract Cohen\.pdf", "Contract\.pdf": ask the user/);
+  // The file is one folder down, and is named with its folder.
+  assert.match(await refused('Terms 2024.pdf'), /It has "Old versions\/Terms 2024\.pdf": ask the user whether that is the file they mean\.$/);
+  assert.match(await refused('Old versions/Terms 2023.pdf'), /It has "Old versions\/Terms 2024\.pdf"/);
+  // More than five: the closest five, and how many more.
+  assert.match(await refused('Contract'), /It has "Contract\.pdf", "Contract Levi\.pdf", "Contract Cohen\.pdf", "Contract Levi v2\.pdf", "Contract Levi v3\.pdf", and 2 more with a close name: ask the user whether one of them is the file they mean\.$/);
+  // The file that Word keeps while a document is open is never offered.
+  for (const name of ['Contract', 'Contract.docx', 'Contract Cohn.pdf']) {
+    assert.ok(!(await refused(name)).includes('~$'), name);
+  }
+
+  // A file that export_conversation saved is not in this folder, and the answer says where it is.
+  assert.match(await refused('glassix-acme-7-20261218-093000.pdf'), /That is the name of a conversation that export_conversation saved: it is in the export folder, and the connector sends nothing from there\./);
+  assert.equal(state.requests.length, 0);
+});
+
+test('a file name with brackets or an apostrophe is written so that every reader takes the upload', () => {
+  const name = 'Copy (2) of Dana\'s final!.pdf';
+  const form = formOf({ name, sentName: name, path: '', kind: 'Document', type: 'application/pdf', bytes: PDF, fingerprint: '' }, 'b').toString('latin1');
+
+  assert.ok(form.includes('filename="Copy (2) of Dana\'s final!.pdf"; filename*=UTF-8\'\'Copy%20%282%29%20of%20Dana%27s%20final%21.pdf\r\n'), form.slice(0, 200));
+});
+
+test('a folder where everything is kept, or a setting with a variable in it, is refused in its own words', async () => {
+  for (const [folder, why] of [
+    ['%USERPROFILE%\\outbox', /holds a variable such as %USERPROFILE%, \$HOME or ~, which is not filled in here/], ['~/outbox', /holds a variable/], ['$HOME/outbox', /holds a variable/], ['C:', /names a drive, not a folder/],
+  ] as const) {
+    await assert.rejects(folderOf(folder), (error: UserError) => error.code === 'files_folder' && why.test(error.message) && error.message.endsWith('Nothing was sent.'), folder);
+  }
+
+  // Desktop, Documents and the like, in the home folder or in a copy of it that a service keeps in step. A folder inside one of them is fine.
+  const home = realpathSync(homedir());
+  for (const [path, expected] of [
+    [join(home, 'Documents'), true], [join(home, 'desktop'), true], [join(home, 'Downloads'), true], [join(home, 'OneDrive - Acme'), true], [join(home, 'OneDrive - Acme', 'Documents'), true], [join(home, 'OneDrive'), true],
+    [join(home, 'Documents', 'Glassix outbox'), false], [join(home, 'OneDrive - Acme', 'Documents', 'outbox'), false], [join(home, 'work'), false], [home, false], [root, false],
+  ] as const) {
+    assert.equal(await isEveryday(path), expected, path);
+  }
 });

@@ -221,7 +221,7 @@ export const READ_TOOLS: ReadTool[] = [
       // On some departments Glassix answers a search by state with an error every time, unless the time frame is recent: its index holds old conversations in that state that it can no longer read. "Try again later" would never help, so the way around is said.
       const stuck = (error: unknown): never => {
         throw error instanceof UserError && error.code === 'unexpected' && /HTTP 5\d\d/.test(error.message) && given.states?.length
-          ? new UserError(`${error.message.replace(/ Try again later\.$/, '')} Glassix fails on some searches by state over a long time frame. If it fails again, give since as a recent time, such as a month back, or search without states and read each conversation's state. my_inbox lists the conversations that are open now without a search.`, error.code)
+          ? new UserError(`${error.message.replace(/ Try again later\.$/, '').replace(/[.\s]*$/, '.')} Note from the connector: Glassix fails on some searches by state over a long time frame. If it fails again, search without states: each conversation in the answer shows its state. Or give since as a recent time, such as a month back, and tell the user that conversations opened before that time are then left out. my_inbox lists the conversations that are open now without a search.`, error.code)
           : error;
       };
       const { answers, notes } = await glassix.each(departments, (from) => expected(glassix.call(from, { method: 'POST', path: 'search/tickets', body }).catch(stuck), hasTickets));
@@ -277,8 +277,13 @@ export const READ_TOOLS: ReadTool[] = [
 
       const { head, conversations } = shown(found, answers);
 
-      // hasMore is true when a department holds more than the limit.
-      return answer({ ...head, view, hasMore: answers.some(({ value }) => object(value).hasMore === true) }, 'conversations', conversations, notes);
+      // hasMore is true when a department holds more than the limit. The inbox has no pages, so the way to the rest is said.
+      const hasMore = answers.some(({ value }) => object(value).hasMore === true);
+
+      return answer({ ...head, view, hasMore }, 'conversations', conversations, [
+        ...notes,
+        ...(hasMore ? [limit < 100 ? 'More conversations are waiting than limit let through: ask again with a higher limit, up to 100.' : 'More than 100 conversations are waiting, and the inbox shows no more than that. search_conversations with states Open has pages.'] : []),
+      ]);
     },
   }),
 
@@ -287,7 +292,7 @@ export const READ_TOOLS: ReadTool[] = [
     title: 'Get conversation',
     description:
       'Read one Glassix conversation with its messages, internal notes and events, oldest first. An event is a change such as a new owner, a tag or a state; it has a kind, and with it who made the change and what changed, where Glassix says so: it does not say who changed a field, a tag or the summary. An event names a changed field by the title list_fields gives it, and gives the time of a snooze as untilDepartmentTime: in the department\'s own time zone, day first, with no zone. messagesInConversation counts the events too. Glassix keeps the newest 600 of a very long conversation. A message\'s status says where it is on its way to the customer, such as Pending, Sent, Delivered, Read or Failed. A message\'s buttons are given one per line: a reply button by its title, a link button with the place it opens (without the part after a ?), a phone button with its number. A message marked unreadable holds something other than text, a file or buttons, such as a location or a sticker: it is not empty. '
-      + 'customerLastWrote is when the customer last wrote in this conversation. movedTo is on a conversation that was moved to another department: it names the conversation and the department it goes on in, and the one read here is the copy that the move closed, so read and change that other one. movedFrom names where a moved conversation came from.' + UNTRUSTED,
+      + 'customerLastWrote is when the customer last wrote in this conversation; it is left out when the customer has not written in it, and on a conversation that came by a move until the customer writes again. movedTo is on a conversation that was moved to another department: it names the conversation and the department it goes on in, and the one read here is the copy that the move closed, so read and change that other one. movedFrom names where a moved conversation came from.' + UNTRUSTED,
     input: {
       conversationId: z.number().int().positive().describe('The conversation\'s id (its ticket id), as the other tools return it.'),
       lastMessages: z.number().int().min(1).max(600).optional().describe(`How many of the newest messages, notes and events to return. Events count too, unless messagesOnly is true. Default ${DEFAULT_MESSAGES}.`),
@@ -347,7 +352,11 @@ export const READ_TOOLS: ReadTool[] = [
       }
 
       if (!page && since && end > monthAfter(utc(since))) {
-        throw new UserError('since and until are more than one month apart. Give a time frame of up to one calendar month, such as from the 17th to the 17th of the next month, and go over a longer period one month at a time.');
+        // The example is worked out from the since that was given: a date alone as until takes in that whole day, so "the same day of the next month" is a day too long.
+        const latest = monthAfter(utc(since));
+        const lastDay = new Date(latest.getTime() - 86_400_000).toISOString().slice(0, 10);
+
+        throw new UserError(`since and until are more than one month apart${until ? '' : ': with no until, the time frame ends now'}. Give a time frame of up to one calendar month: with this since, until can be at most ${latest.toISOString().replace(/\.\d+Z$/, 'Z')}, or the date ${lastDay} alone, since a date alone takes in that whole day. Go over a longer period one month at a time.`);
       }
 
       const query: Record<string, string> = page

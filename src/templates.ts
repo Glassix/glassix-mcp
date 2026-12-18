@@ -150,8 +150,9 @@ export async function filled(glassix: Glassix, department: Place, { whatsappBusi
     throw new UserError(`The template ${asked} takes ${template.parameters === 0 ? 'no parameters' : template.parameters === 1 ? '1 parameter' : `${template.parameters} parameters`}, and ${parameters.length} ${parameters.length === 1 ? 'was' : 'were'} given, so nothing was sent.`, 'wrong_parameters');
   }
 
-  // Each {{n}} becomes the n-th value as it was given, and nothing else changes. So the text the assistant showed the user is the text that goes out.
-  const message = template.body.replace(NUMBERED, (_, number: string) => parameters[Number(number) - 1] as string);
+  // Each {{n}} becomes the n-th value, and nothing else changes. A value's blanks at its ends and its runs of blanks are taken out first: the answer shows a text without them,
+  // and WhatsApp refuses a value with many blanks in a row. So the text the assistant showed the user is the text that goes out.
+  const message = template.body.replace(NUMBERED, (_, number: string) => (parameters[Number(number) - 1] as string).trim().replace(/[ \u00a0]{2,}/g, ' '));
   if (message.length > MAX_TEMPLATE_TEXT) {
     throw new UserError(`With these values the template's text has ${message.length} characters, and WhatsApp takes at most ${MAX_TEMPLATE_TEXT}, where most emoji count as two. Nothing was sent: give shorter values.`, 'too_long');
   }

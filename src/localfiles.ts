@@ -14,6 +14,7 @@ import { constants, promises as fs } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, parse, relative } from 'node:path';
 import { UserError } from './config.js';
+import { editDistance } from './format.js';
 
 export const MAX_LOCAL_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_LOCAL_FILES = 5;
@@ -99,6 +100,9 @@ export function problemInName(name: string): string | undefined {
   return KINDS[ending] ? undefined : `${ending ? '' : 'The name has no ending, such as .pdf, that says what kind of file it is. '}Only these kinds of file are sent: ${LOCAL_KINDS.join(', ')}.`;
 }
 
+// Whether all that is wrong with a name is that it has no ending: how people say a file's name. Such a name goes on to the folder, where the files it could be are found.
+export const lacksOnlyEnding = (name: string): boolean => parse(name).ext === '' && problemInName(name) !== undefined && problemInName(`${name}.pdf`) === undefined;
+
 // Whether a folder is a drive's root, the home folder, or a folder that holds the home folder: too much of the computer for a setting of the connector.
 export async function isTooWide(real: string): Promise<boolean> {
   const home = await fs.realpath(homedir()).catch(() => homedir());
@@ -107,9 +111,29 @@ export async function isTooWide(real: string): Promise<boolean> {
   return parse(real).root === real || toHome === '' || (!toHome.startsWith('..') && !isAbsolute(toHome));
 }
 
+// The folders where a person keeps everything: Desktop, Documents, Downloads and the like, in the home folder or in a copy of it that a service keeps in step,
+// and such a copy's own top folder. With one of them as the setting, every document of the user could be sent, and an export would lie among them.
+const EVERYDAY = ['desktop', 'documents', 'downloads', 'pictures', 'music', 'videos', 'movies', 'appdata', 'library'];
+const SYNCED = /^(?:onedrive|dropbox|google ?drive|icloud ?drive|box)(?:$|[ -])/i;
+export async function isEveryday(real: string): Promise<boolean> {
+  const home = await fs.realpath(homedir()).catch(() => homedir());
+  const inHome = relative(home, real);
+  if (inHome === '' || inHome.startsWith('..') || isAbsolute(inHome)) {
+    return false;
+  }
+
+  const parts = inHome.split(/[\\/]/);
+  const isSynced = SYNCED.test(parts[0] as string);
+  const rest = isSynced ? parts.slice(1) : parts;
+
+  return (isSynced && rest.length === 0) || (rest.length === 1 && EVERYDAY.includes((rest[0] as string).toLowerCase()));
+}
+
 // What is wrong with a folder setting as it was written, or nothing: the slips that the path itself shows.
 export function problemInSetting(named: string): string | undefined {
   return /^["']|["']$/.test(named) ? 'is written inside quotation marks: write the path without them'
+    : /%[^%\\/]+%|^~|(?:^|[\\/])\$\{?[A-Za-z_]/.test(named) ? 'holds a variable such as %USERPROFILE%, $HOME or ~, which is not filled in here: write the whole path, such as C:/Users/you/Documents/Glassix outbox or /Users/you/Documents/Glassix outbox'
+    : /^[A-Za-z]:$/.test(named) ? 'names a drive, not a folder: it must be one folder, such as C:/Users/you/Documents/Glassix outbox'
     : !isAbsolute(named) ? 'must be a full path, such as C:/Users/you/Documents/Glassix outbox or /Users/you/Documents/Glassix outbox'
       : undefined;
 }
@@ -140,50 +164,96 @@ export async function folderOf(setting: string | undefined): Promise<string> {
     throw unusable('names a drive, the home folder or a folder that holds it: it must be one folder that holds only files to send, such as Documents/Glassix outbox');
   }
 
+  if (await isEveryday(real)) {
+    throw unusable('names Desktop, Documents, Downloads or another folder where everything is kept: it must be a folder of its own that holds only files to send, such as a folder "Glassix outbox" inside Documents');
+  }
+
   return real;
 }
 
-// Names in the folder that are close to a name that is not there: the same letters and digits in another case or with other signs between them, or one inside the other.
-// Only names are given, of files that could be sent, in the folder that was asked in: enough for the user to say which one they meant.
-async function closeTo(folder: string, name: string): Promise<string[]> {
+// Names in the folder that are close to a name that is not there: the same letters and digits in another case or with other signs between them, one inside the other,
+// or a slip of the hand apart. The closest come first. Only names are given, of files that could be sent: enough for the user to say which one they meant.
+// A name asked without a folder is also looked for one folder down, since a person remembers the file and not where it lies.
+const MAX_CLOSE = 5;
+const MAX_FOLDERS_LOOKED_IN = 50;
+async function closeTo(folder: string, name: string): Promise<{ names: string[]; more: number }> {
   const parts = name.split('/');
   const asked = parts.pop() as string;
-  const within = async (inner: string[]): Promise<string[]> => {
+  const bare = (value: string): string => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  // A name asked without its ending has no ending to take off.
+  const stem = (value: string): string => bare(KINDS[parse(value).ext.slice(1).toLowerCase()] ? parse(value).name : value);
+  const wanted = stem(asked);
+  const ending = parse(asked).ext.toLowerCase();
+  const inside = async (inner: string[]): Promise<{ files: string[]; folders: string[] }> => {
     const directory = await fs.realpath(join(folder, ...inner)).catch(() => '');
-    const inside = relative(folder, directory);
-    if (!directory || inside.startsWith('..') || isAbsolute(inside)) {
-      return [];
+    const within = relative(folder, directory);
+    if (!directory || within.startsWith('..') || isAbsolute(within)) {
+      return { files: [], folders: [] };
     }
 
-    const bare = (value: string): string => parse(value).name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-    const wanted = bare(asked);
     const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => []);
 
-    return entries.filter((entry) => entry.isFile() && !problemInName(entry.name)).map((entry) => entry.name)
-      .filter((each) => each.toLowerCase() === asked.toLowerCase() || (wanted.length >= 3 && bare(each).length >= 3 && (bare(each).includes(wanted) || wanted.includes(bare(each)))))
-      .sort((one, other) => one.length - other.length || one.localeCompare(other))
-      .slice(0, 5)
-      .map((each) => [...inner, each].join('/'));
+    return {
+      // A file that a program keeps while a document is open, such as Word's ~$name.docx, is no document.
+      files: entries.filter((entry) => entry.isFile() && !entry.name.startsWith('~$') && !problemInName(entry.name)).map((entry) => [...inner, entry.name].join('/')),
+      folders: entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.')).map((entry) => entry.name),
+    };
   };
-  const found = await within(parts);
+  const ranked = (files: string[]): { name: string; distance: number }[] => files
+    .map((each) => {
+      const last = each.split('/').pop() as string;
+      const its = stem(last);
+      const holds = wanted.length >= 3 && its.length >= 3 && (its.includes(wanted) || wanted.includes(its));
+      const distance = last.toLowerCase() === asked.toLowerCase() ? 0 : holds ? Math.abs(its.length - wanted.length) : wanted.length >= 4 ? editDistance(its, wanted, 2) : 3;
 
-  // A folder in front of the name that the folder does not have: the file may be in the folder itself.
-  return found.length > 0 || parts.length === 0 ? found : within([]);
+      // A slip of the hand is up to two letters. The same ending as the one asked for comes first among equals.
+      return { name: each, distance: holds || distance <= 2 ? distance + (ending && parse(last).ext.toLowerCase() !== ending ? 0.5 : 0) : Number.POSITIVE_INFINITY };
+    })
+    .filter(({ distance }) => Number.isFinite(distance))
+    .sort((one, other) => one.distance - other.distance || one.name.length - other.name.length || one.name.localeCompare(other.name));
+
+  const here = await inside(parts);
+  let found = ranked(here.files);
+  if (parts.length === 0) {
+    for (const each of here.folders.slice(0, MAX_FOLDERS_LOOKED_IN)) {
+      found.push(...ranked((await inside([each])).files));
+    }
+
+    found.sort((one, other) => one.distance - other.distance || one.name.length - other.name.length || one.name.localeCompare(other.name));
+  } else if (found.length === 0) {
+    // A folder in front of the name that the folder does not have, or that holds nothing close: the file may be in the folder itself.
+    found = ranked((await inside([])).files);
+  }
+
+  return { names: found.slice(0, MAX_CLOSE).map((each) => each.name), more: Math.max(0, found.length - MAX_CLOSE) };
 }
+
+// The sentence that offers the close names, or nothing.
+function offered({ names, more }: { names: string[]; more: number }): string {
+  return names.length === 0 ? '' : `It has ${names.map(quotedName).join(', ')}${more > 0 ? `, and ${more} more with a close name` : ''}: ask the user whether ${names.length === 1 && more === 0 ? 'that is the file' : 'one of them is the file'} they mean.`;
+}
+
+// The name that export_conversation gives a file. Such a file is in the export folder, which nothing is sent from.
+const EXPORT_NAME = /^glassix-.+-\d+-\d{8}-\d{6}(?:-\d+)?\.(?:pdf|html)$/i;
 
 // Reads one file of the folder, after every check. The content is returned to be uploaded, never to be shown.
 export async function readLocalFile(folder: string, name: string): Promise<LocalFile> {
   const problem = problemInName(name);
   if (problem) {
-    throw new UserError(`${quotedName(name)}: ${problem} Nothing was sent.`, 'local_file');
+    // A name given without its ending is how people say a file's name. The files that it could be are offered, as for a name that is not there.
+    const close = lacksOnlyEnding(name) ? offered(await closeTo(folder, name).catch(() => ({ names: [], more: 0 }))) : '';
+
+    throw new UserError(`${quotedName(name)}: ${problem} Nothing was sent.${close ? ` ${close}` : ''}`, 'local_file');
   }
 
   const real = await fs.realpath(join(folder, ...name.split('/'))).catch(async () => {
-    const close = await closeTo(folder, name).catch(() => []);
+    if (EXPORT_NAME.test(basename(name))) {
+      throw new UserError(`The folder for files has no file ${quotedName(name)}. Nothing was sent. That is the name of a conversation that export_conversation saved: it is in the export folder, and the connector sends nothing from there. If the user wants to send it, they copy it into the folder for files themselves, or send it from Glassix.`, 'local_file');
+    }
 
-    throw new UserError(`The folder for files has no file ${quotedName(name)}. Nothing was sent. ${close.length > 0
-      ? `It has ${close.map(quotedName).join(', ')}: ask the user whether ${close.length === 1 ? 'that is the file' : 'one of them is the file'} they mean.`
-      : 'Ask the user for the file\'s exact name in that folder.'}`, 'local_file');
+    const close = offered(await closeTo(folder, name).catch(() => ({ names: [], more: 0 })));
+
+    throw new UserError(`The folder for files has no file ${quotedName(name)}. Nothing was sent. ${close || 'Ask the user for the file\'s exact name in that folder.'}`, 'local_file');
   });
   const inside = relative(folder, real);
   if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) {
@@ -260,7 +330,10 @@ export const quotedName = (name: string): string => `"${name.replaceAll('\\', '/
 export function formOf(file: LocalFile, boundary: string): Buffer {
   const fileName = file.sentName;
   const plain = fileName.replace(/[^\x20-\x7e]/g, '_').replaceAll('"', '_');
-  const head = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${plain}"; filename*=UTF-8''${encodeURIComponent(fileName)}\r\nContent-Type: ${file.type}\r\n\r\n`;
+  // In the UTF-8 form every character outside the few that the form allows is written as %XX. encodeURIComponent leaves ! ' ( ) * as they are,
+  // and a reader that meets a bracket there cannot read the header: Glassix answered an upload of "Copy (2).pdf" with an error.
+  const whole = encodeURIComponent(fileName).replace(/[!'()*]/g, (sign) => `%${sign.charCodeAt(0).toString(16).toUpperCase()}`);
+  const head = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${plain}"; filename*=UTF-8''${whole}\r\nContent-Type: ${file.type}\r\n\r\n`;
 
   return Buffer.concat([Buffer.from(head, 'utf8'), file.bytes, Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')]);
 }
