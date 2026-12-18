@@ -18,11 +18,14 @@ export interface HttpRequest {
   family?: Family;
   timeoutMs?: number;
   maxAnswerBytes?: number;
+  // A file, such as a PDF: a successful answer comes back as its bytes and its kind, and is not read as JSON.
+  isFile?: boolean;
 }
 
 // Sends one request and returns the status with the parsed JSON answer (null when it is not JSON).
 // isUnread: the answer held something that is not JSON, such as the page of a proxy or of a network's sign-in.
-export type Send = (request: HttpRequest) => Promise<{ status: number; body: unknown; isUnread?: boolean }>;
+// file: for a request of a file, the bytes of a successful answer and the kind of content its server named.
+export type Send = (request: HttpRequest) => Promise<{ status: number; body: unknown; isUnread?: boolean; file?: { bytes: Buffer; contentType: string } }>;
 
 export const UNEXPECTED_ANSWER = 'Glassix sent an answer the connector does not understand. Try again, or update the connector.';
 
@@ -32,11 +35,11 @@ const MAX_ANSWER_BYTES = 64 * 1024;
 
 // Sends over https to one host only. It never follows a redirect, so a token cannot be sent anywhere but the host it came from.
 export function httpsSend(host: string): Send {
-  return ({ method, path, body, raw, bearer, family, timeoutMs = REQUEST_TIMEOUT_MS, maxAnswerBytes = MAX_ANSWER_BYTES }) =>
+  return ({ method, path, body, raw, bearer, family, timeoutMs = REQUEST_TIMEOUT_MS, maxAnswerBytes = MAX_ANSWER_BYTES, isFile = false }) =>
     new Promise((resolve, reject) => {
       const text = raw ? raw.bytes : body === undefined ? null : JSON.stringify(body);
       const headers = {
-        Accept: 'application/json',
+        Accept: isFile ? '*/*' : 'application/json',
         'User-Agent': 'glassix-mcp',
         // A request that changes something says how long its body is, also when it has none.
         ...(text === null ? (method === 'GET' ? {} : { 'Content-Length': 0 }) : { 'Content-Type': raw ? raw.contentType : 'application/json', 'Content-Length': Buffer.byteLength(text) }),
@@ -57,6 +60,13 @@ export function httpsSend(host: string): Send {
           }
         });
         response.on('end', () => {
+          const status = response.statusCode ?? 0;
+          // A file is kept as it came. A refusal of it is JSON, as every other answer.
+          if (isFile && status >= 200 && status < 300) {
+            resolve({ status, body: null, file: { bytes: Buffer.concat(chunks), contentType: String(response.headers['content-type'] ?? '').toLowerCase() } });
+            return;
+          }
+
           const text = Buffer.concat(chunks).toString('utf8');
           let parsed: unknown = null;
           let isUnread = false;
@@ -67,7 +77,7 @@ export function httpsSend(host: string): Send {
             isUnread = text.trim().length > 0;
           }
 
-          resolve({ status: response.statusCode ?? 0, body: parsed, ...(isUnread ? { isUnread } : {}) });
+          resolve({ status, body: parsed, ...(isUnread ? { isUnread } : {}) });
         });
       });
 

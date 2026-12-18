@@ -21,6 +21,8 @@ export interface ApiRequest {
   raw?: { contentType: string; bytes: Buffer };
   maxAnswerBytes?: number;
   timeoutMs?: number;
+  // The answer is a file: call returns its bytes and kind, as { bytes, contentType }.
+  isFile?: boolean;
 }
 
 const API = '/api/v1.2';
@@ -128,7 +130,7 @@ export class Glassix {
     return (await this.departments(wanted))[0] as Place;
   }
 
-  async call(department: Department, { method, path, query, body, raw, maxAnswerBytes = MAX_API_ANSWER_BYTES, timeoutMs = API_TIMEOUT_MS }: ApiRequest): Promise<unknown> {
+  async call(department: Department, { method, path, query, body, raw, maxAnswerBytes = MAX_API_ANSWER_BYTES, timeoutMs = API_TIMEOUT_MS, isFile = false }: ApiRequest): Promise<unknown> {
     if (!PATH.test(path)) {
       throw new Error('The path of a request is not one this server builds.');
     }
@@ -140,9 +142,17 @@ export class Glassix {
       const family = await this.session.family();
       // Getting a token can take a while, and the call may have been cancelled meanwhile.
       stopIfCancelled();
-      const { status, body: answer, isUnread } = await this.send({ method, path: fullPath, body, ...(raw ? { raw } : {}), bearer, family, timeoutMs, maxAnswerBytes });
+      const { status, body: answer, isUnread, file } = await this.send({ method, path: fullPath, body, ...(raw ? { raw } : {}), bearer, family, timeoutMs, maxAnswerBytes, ...(isFile ? { isFile } : {}) });
       // Some endpoints answer a change with no content.
       if (SUCCESS.includes(status)) {
+        if (isFile) {
+          if (!file) {
+            throw new UserError(UNEXPECTED_ANSWER, 'unexpected');
+          }
+
+          return file;
+        }
+
         // A page that is not JSON did not come from the API, whatever its status says: nothing is known about the request.
         if (isUnread) {
           throw new UserError(UNEXPECTED_ANSWER, 'unexpected');
@@ -413,10 +423,10 @@ function providerReason(text: string): string {
 
 // Turns a refusal of the public API into a message the user can act on. The API has several shapes for the reason, depending on the endpoint.
 export function apiError(status: number, body: unknown): UserError {
-  const { message, ErrorMessage: errorMessage, Message: otherMessage, errors, title, error: errorText, serviceProviderError } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  const { message, ErrorMessage: errorMessage, errorMessage: itsMessage, Message: otherMessage, errors, title, error: errorText, serviceProviderError } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
   // The same reason can come once for every field it is about.
   const invalid = typeof errors === 'object' && errors !== null ? [...new Set(Object.values(errors).flat().filter((reason) => typeof reason === 'string'))].join(' ') : '';
-  const reason = [invalid, message, errorMessage, otherMessage, title, errorText].find((text): text is string => typeof text === 'string' && text.trim().length > 0);
+  const reason = [invalid, message, errorMessage, itsMessage, otherMessage, title, errorText].find((text): text is string => typeof text === 'string' && text.trim().length > 0);
   // When a message could not be sent, the channel's own reason comes beside Glassix's.
   // The provider's words are another party's text. They are quoted and named, so that they cannot be read as the connector's own.
   const said = typeof serviceProviderError === 'string' ? plainText(providerReason(serviceProviderError), MAX_DETAIL_LENGTH).replaceAll('"', '\'') : '';
