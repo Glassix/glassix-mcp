@@ -7,6 +7,8 @@ export interface Config {
   // The workspace's host name, such as acme.glassix.com. Every request goes to https on this host and nowhere else.
   host: string;
   isDefaultDomain: boolean;
+  // The folder that export_conversation writes its files into, as the user wrote it. Left out, exporting is off. It is checked when a file is written.
+  exportFolder?: string;
 }
 
 // An error whose message is written for the user and is safe to show in the conversation.
@@ -14,6 +16,13 @@ export class UserError extends Error {
   constructor(message: string, readonly code = 'error') {
     super(message);
   }
+}
+
+// A setting as the client passed it. A desktop extension passes an optional setting the user left empty as its own placeholder, "${user_config.…}": that is no setting.
+export function setting(env: Record<string, string | undefined>, name: string): string {
+  const value = (env[name] ?? '').trim();
+
+  return value.startsWith('${') ? '' : value;
 }
 
 const WORKSPACE = /^[a-z0-9-]{4,20}$/;
@@ -32,5 +41,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     throw new UserError(`GLASSIX_BASE_DOMAIN must be a plain host name such as ${DEFAULT_BASE_DOMAIN}, with no https://, port or path.`);
   }
 
-  return { workspace, host, isDefaultDomain: baseDomain === DEFAULT_BASE_DOMAIN };
+  const exportFolder = setting(env, 'GLASSIX_EXPORT_FOLDER');
+
+  return { workspace, host, isDefaultDomain: baseDomain === DEFAULT_BASE_DOMAIN, ...(exportFolder ? { exportFolder } : {}) };
 }

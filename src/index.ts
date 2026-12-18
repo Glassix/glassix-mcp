@@ -6,9 +6,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { AsyncEntry } from '@napi-rs/keyring';
 import { z } from 'zod';
-import { type Config, readConfig, UserError } from './config.js';
+import { type Config, readConfig, setting, UserError } from './config.js';
+import { EXPORT_TOOL } from './export.js';
 import { cancelling, Glassix, labelled, MAX_DEPARTMENTS_AT_ONCE } from './glassix.js';
 import { httpsSend } from './http.js';
+import { MOVE_TOOLS } from './move.js';
 import { SignIn } from './signin.js';
 import { httpsPost, pickFamily, Session, type Store } from './tokens.js';
 import { READ_TOOLS } from './tools.js';
@@ -107,7 +109,7 @@ async function describeSignIn({ config, session, signIn }: App): Promise<string 
 }
 
 const server = new McpServer(
-  { name: 'glassix-mcp', title: 'Glassix MCP connector', version: '0.5.0' },
+  { name: 'glassix-mcp', title: 'Glassix MCP connector', version: '0.6.0' },
   {
     instructions:
       'The user signs in to Glassix in their browser. Call sign_in, show the user the confirmation code it returns, and let them approve in the browser. Never ask the user for a password, an API key or a secret: the connector does not take any. '
@@ -201,12 +203,19 @@ for (const { name, title, description, input, run } of READ_TOOLS) {
 }
 
 // A tool that changes something is never marked read-only, so an app that goes by the marks asks the user before it runs.
-for (const { name, title, description, input, destructive, run } of WRITE_TOOLS) {
+for (const { name, title, description, input, destructive, run } of [...WRITE_TOOLS, ...MOVE_TOOLS]) {
   server.registerTool(
     name,
     { title, description, inputSchema: z.strictObject(input), annotations: { readOnlyHint: false, destructiveHint: destructive, idempotentHint: false, openWorldHint: true } },
     tool((current, args: unknown) => run(current.glassix, args)),
   );
 }
+
+// The export changes nothing in Glassix, but it writes a new file on this computer, so it is not marked read-only. It never replaces a file.
+server.registerTool(
+  EXPORT_TOOL.name,
+  { title: EXPORT_TOOL.title, description: EXPORT_TOOL.description, inputSchema: z.strictObject(EXPORT_TOOL.input), annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } },
+  tool((current, args: unknown) => EXPORT_TOOL.run(current.glassix, args, { workspace: current.config.workspace, folder: current.config.exportFolder, readFolders: [setting(process.env, 'GLASSIX_FILES_FOLDER')] })),
+);
 
 await server.connect(new StdioServerTransport());
