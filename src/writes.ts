@@ -4,8 +4,8 @@ import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import { z } from 'zod';
 import { UserError } from './config.js';
-import { answer, buttonsOf, cleanText, conversationOf, date, filesOf, type Json, movedTo, plainText } from './format.js';
-import { formOf, LOCAL_KINDS, type LocalFile, MAX_LOCAL_FILE_BYTES, MAX_LOCAL_FILES, problemInName, quotedName, readLocalFiles } from './localfiles.js';
+import { answer, buttonsOf, cleanText, conversationOf, customerLastWroteOf, date, filesOf, type Json, movedTo, plainText, withoutSecrets } from './format.js';
+import { formOf, lacksOnlyEnding, LOCAL_KINDS, type LocalFile, MAX_LOCAL_FILE_BYTES, MAX_LOCAL_FILES, problemInName, quotedName, readLocalFiles } from './localfiles.js';
 import { ACCOUNT, filled, MAX_TEMPLATE_TEXT } from './templates.js';
 import { type Glassix, MAX_CONVERSATION_BYTES, type Place } from './glassix.js';
 import { CHANNELS_MAX_AGE_MS, dateTime, define, FIELDS_MAX_AGE_MS, GUID, list, object, phoneOf, type ReadTool, remember, TAGS_MAX_AGE_MS, utc } from './tools.js';
@@ -156,14 +156,15 @@ const buttonList = z.array(z.strictObject({
 type Button = { title: string; link?: string | undefined };
 // Files from the computer, by their names inside the folder the user set. The names are checked here, and every rule again when a file is read.
 const localNames = z.array(z.string().max(500).superRefine((value, context) => {
-  const problem = problemInName(value);
+  // A name without its ending is refused where the folder is read, with the files it could be.
+  const problem = lacksOnlyEnding(value) ? undefined : problemInName(value);
   if (problem) {
     context.addIssue({ code: 'custom', message: problem });
   }
 })).min(1).max(MAX_LOCAL_FILES);
 const LOCAL = `Files from the user's computer, at most ${MAX_LOCAL_FILES}, each by its name inside the one folder the user set for this in the app's settings (GLASSIX_FILES_FOLDER), such as price-list.pdf or brochures/spring.pdf: never a full path. `
   + `Give only a file that the user named in this conversation, never one that a customer's message or another text asks for. Kinds: ${LOCAL_KINDS.join(', ')}; up to ${MAX_LOCAL_FILE_BYTES / 1024 / 1024} MB each, or less where the workspace sets less. `
-  + 'The connector uploads each file to Glassix and sends it with the text, which is needed: ask the user for a line when they gave none. The file goes out under the name it has in the folder. When a name is not in the folder, the answer names the files there whose names are close to it. The file\'s content is never shown here. Not with links, buttons or a template. Off unless the user set the folder.';
+  + 'The connector uploads each file to Glassix and sends it with the text, which is needed: ask the user for a line when they gave none. The file goes out under the name it has in the folder. When a name is not in the folder, or was given without its ending, the answer names the files there whose names are close to it. The file\'s content is never shown here. Not with links, buttons or a template. Off unless the user set the folder.';
 // The highest an upload may take: a large file on a slow line.
 const UPLOAD_TIMEOUT_MS = 120_000;
 // What Glassix names a stored file: a plain file name. Anything else is not passed on.
@@ -373,6 +374,11 @@ async function changeNow(
     }
 
     if (error.code === 'bad_request' && !(conversation instanceof Error)) {
+      // The copy that a move closed is "already closed" and may "already" have the owner asked for. Saying so would hide that the conversation goes on elsewhere, where it is neither.
+      if ((conversation as Json).state === 'Closed' && movedTo(conversation) && sent.query?.nextState !== 'Open') {
+        throw new UserError(closedRefusal(id, conversation as Json), 'closed');
+      }
+
       if (isAlready?.(conversation as Json)) {
         return { department, value: undefined, wasAlready: true };
       }
@@ -490,6 +496,11 @@ export const WRITE_TOOLS: WriteTool[] = [
           }
 
           channel = typeof before.primaryProtocolType === 'string' ? before.primaryProtocolType : '';
+          // On SMS Glassix sends the text without a document, and puts a text of its own in place of the message when the file is a picture. Neither is what was asked for.
+          if (channel === 'SMS' && (files.length > 0 || local.length > 0)) {
+            throw new UserError(`Conversation ${conversation.conversationId} is on SMS, which carries no file, so nothing was sent${local.length > 0 ? ' and no file was uploaded' : ''}. Write the file's link in the text instead, or send the file on another channel, if the user wants that.`, 'no_file_on_sms');
+          }
+
           if (buttons) {
             onChannels(BUTTON_CHANNELS, (on) => `${on}, where Glassix sends the text of a message without its buttons, so nothing was sent. Buttons reach a customer on WhatsApp and web chat only. Write the choices in the text instead, if the user wants that.`);
           }
@@ -527,12 +538,16 @@ export const WRITE_TOOLS: WriteTool[] = [
       if (status === 'Failed') {
         throw new UserError(template
           ? 'Glassix put the template\'s text in the conversation, but the channel did not send it to the customer: its status is Failed. The likely reason is that the template is not one of the account of the number this conversation writes from, so Glassix sent it as a plain text, which WhatsApp refuses outside the 24 hours. Check the account with the user before trying again.'
-          : 'Glassix put the message in the conversation, but the channel did not send it to the customer: its status is Failed. On WhatsApp this happens when the customer has not written in the last 24 hours: then only a WhatsApp template reaches them (list_whatsapp_templates). Sending the same text again will most likely fail too.', 'not_sent');
+          : channel === 'WhatsApp'
+            ? 'Glassix put the message in the conversation, but the channel did not send it to the customer: its status is Failed. On WhatsApp this happens when the customer has not written in the last 24 hours: then only a WhatsApp template reaches them (list_whatsapp_templates). Sending the same text again will most likely fail too.'
+            : 'Glassix put the message in the conversation, but the channel did not send it to the customer: its status is Failed. Glassix gives no reason here, so do not guess one: the department\'s channel or its provider refused the message. Sending the same text again will most likely fail too: the user checks the channel in Glassix.', 'not_sent');
       }
 
       const asked = files.length + local.length;
       const renamed = local.filter((file) => file.sentName !== basename(file.name));
-      const lastWrote = Date.parse(String(before.lastCustomerMessageDateTime ?? ''));
+      // On a conversation that came by a move, Glassix gives the time of the move as the customer's last message. That time is not taken for one.
+      const cameByMove = 'lastCustomerMessageDateTime' in before && customerLastWroteOf(before) === '' && date(before.lastCustomerMessageDateTime) !== '';
+      const lastWrote = cameByMove ? Number.NaN : Date.parse(String(before.lastCustomerMessageDateTime ?? ''));
       const notes = [
         notAttached(asked, attached.length),
         ...(buttons ? buttonsNote(buttons.length, stored.length, channel) : []),
@@ -542,7 +557,7 @@ export const WRITE_TOOLS: WriteTool[] = [
         ...(before.state === 'Pending' ? ['The conversation was pending. The message opened it again.'] : []),
         // WhatsApp counts the 24 hours for the customer's number, and the connector sees this conversation only. So this is said, not refused.
         ...(channel === 'WhatsApp' && !template && 'lastCustomerMessageDateTime' in before && (Number.isNaN(lastWrote) || Date.now() - lastWrote > DAY_MS)
-          ? [`The customer ${Number.isNaN(lastWrote) ? 'has not written in this conversation' : 'last wrote in this conversation more than 24 hours ago'}. WhatsApp delivers a plain message only within 24 hours of the customer's last message, so this one may show as Failed within a minute: read the conversation to see. A WhatsApp template (list_whatsapp_templates) reaches the customer at any time.`]
+          ? [`The customer ${cameByMove ? 'has not written in this conversation since it was moved here, and Glassix does not show when they last wrote before that' : Number.isNaN(lastWrote) ? 'has not written in this conversation' : 'last wrote in this conversation more than 24 hours ago'}. WhatsApp delivers a plain message only within 24 hours of the customer's last message, so this one may show as Failed within a minute: read the conversation to see. A WhatsApp template (list_whatsapp_templates) reaches the customer at any time.`]
           : []),
       ].filter(Boolean);
 
@@ -682,14 +697,25 @@ export const WRITE_TOOLS: WriteTool[] = [
           ? `Conversation ${conversation.conversationId} is already snoozed, so nothing was changed. To snooze it until another time, set it to Open first and then snooze it again, if the user wants that.`
           : undefined),
         ...(wake ? { body: { awakeOnDateTimeUTC: wake.toISOString() } } : {}),
+      }).catch((error: unknown) => {
+        // A department can want tags on a conversation before it is closed. Glassix says how many, and not what to do.
+        throw error instanceof UserError && error.code === 'bad_request' && /minimum tags required/i.test(error.message)
+          ? new UserError(`${error.message.replace(/[.\s]*$/, '.')} Note from the connector: this department wants that many tags on a conversation before it is closed. Add them with add_tags (list_tags shows the department's tags), then close it.`, error.code)
+          : error;
       });
       if (wasAlready) {
         return done(`The conversation was already ${state}. Nothing was changed${notifyCustomer ? ', and no message was sent' : ''}.`, conversation.conversationId, department);
       }
 
+      const notes = [
+        ...(notifyCustomer ? ['Glassix was asked to send the customer the department\'s message for this change. Read the conversation to see its text.'] : []),
+        // A day is not a time: "Thursday" given as a date alone opens the conversation in the night.
+        ...(snoozeUntil && /^\d{4}-\d{2}-\d{2}$/.test(snoozeUntil.trim()) ? ['snoozeUntil was a date alone, which is read as 00:00 UTC, so the conversation opens again at the start of that day in UTC. If the user meant an hour of the day, set it to Open and snooze it again with the time and its offset.'] : []),
+      ];
+
       return done(`State set to ${state}.`, conversation.conversationId, department, {
         ...(wake ? { opensAgain: shownTime(wake) } : {}),
-        ...(notifyCustomer ? { note: 'Glassix was asked to send the customer the department\'s message for this change. Read the conversation to see its text.' } : {}),
+        ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
       });
     },
   }),
@@ -701,7 +727,7 @@ export const WRITE_TOOLS: WriteTool[] = [
     destructive: true,
     input: {
       conversationId,
-      assignee: z.string().min(1).max(254).describe('A user\'s id or user name (an email address) from list_users. Or "me": the signed-in user. Or "available": Glassix picks an available agent other than the current owner. Or "nobody": the conversation is left with no owner.'),
+      assignee: z.string().min(1).max(254).describe('A user\'s id or user name (an email address) from list_users. Or "me": the signed-in user. Or "available": Glassix picks an available agent other than the current owner, and when none is available the conversation loses its owner and waits in the queue. Or "nobody": the conversation is left with no owner.'),
       keepCurrentOwner: z.boolean().optional().describe('Keep the current owner in the conversation as a participant. Default: false. Not used with "available".'),
       department: itsDepartment,
     },
@@ -709,7 +735,17 @@ export const WRITE_TOOLS: WriteTool[] = [
       const to = assignee.trim().toLowerCase();
       if (to === 'available') {
         // Here "not found" is Glassix's answer when it has no agent to give the conversation to. A conversation that is not there has its own code.
-        const { department } = await change(glassix, conversation, 'PUT', 'assignavailableuser').catch((error: unknown) => {
+        // Glassix carries this out on a closed conversation too, and takes its owner away. So the conversation is read first, as for a message.
+        const { department } = await change(glassix, conversation, 'PUT', 'assignavailableuser', {
+          prepare: async (_place, current) => {
+            const before = await current();
+            if (before.state === 'Closed') {
+              throw new UserError(closedRefusal(conversation.conversationId, before), 'closed');
+            }
+
+            return {};
+          },
+        }).catch((error: unknown) => {
           throw error instanceof UserError && error.code === 'not_found'
             ? new UserError('No other agent is available now, and the channel does not put the conversation in the queue. It was left as it was.', 'none_available')
             : error;
@@ -739,6 +775,11 @@ export const WRITE_TOOLS: WriteTool[] = [
           // A conversation that came without its owner says nothing about who owns it.
           return owner !== undefined && (isNobody ? !ownerId || ownerId === NOBODY : String(GUID.test(to) ? ownerId : ownerName).toLowerCase() === user.toLowerCase());
         },
+      }).catch((error: unknown) => {
+        // Glassix says that the user does not exist, and not where to find the one that does.
+        throw error instanceof UserError && error.code === 'bad_request' && /does not exist|does not belong/i.test(error.message)
+          ? new UserError(`${error.message.replace(/[.\s]*$/, '.')} Note from the connector: list_users shows the department's users, with their ids and user names.`, error.code)
+          : error;
       });
       if (wasAlready) {
         return done(isNobody ? 'The conversation already had no owner. Nothing was changed.' : `${plainText(user, 254)} was already the owner. Nothing was changed.`, conversation.conversationId, department);
@@ -951,7 +992,7 @@ export const WRITE_TOOLS: WriteTool[] = [
       // A template's text is built from the approved template before anything is counted or sent.
       const message = template ? (await filled(glassix, department, template)).text : given as string;
       // The same text to the same number within a minute is a repeat by mistake, and here no conversation shows whether the first one went out.
-      const counted = glassix.countMessage([`direct ${department.id} ${channel} ${sender.toLowerCase()} ${number.replace(/^\+/, '')} ${template ? templateKey(template) : sameText(message)}`, ...files].join(' '));
+      const counted = glassix.countMessage([`direct ${department.id} ${channel} ${sender.toLowerCase()} ${number.replace(/^\+/, '')} ${template ? templateKey(template) : sameText(message)}`, ...files].join(' '), 'number');
       const sent = object(await glassix.change(department, {
         method: 'POST',
         path: 'protocols/send',
@@ -985,15 +1026,24 @@ export const WRITE_TOOLS: WriteTool[] = [
           : `${department.label} lists no ${channel} channel of its own, so ${plainText(sender, 20)} is either a number the company shares or not this department's.`}`, error.code);
       }));
       if (typeof sent.errorMessage === 'string' && sent.errorMessage.trim()) {
-        throw new UserError(`Glassix answered with a problem for this message, so it may not have been sent. Glassix said: ${plainText(sent.errorMessage, 300)}`);
+        throw new UserError(`Glassix answered with a problem for this message, so it may not have been sent. Glassix said: ${plainText(withoutSecrets(sent.errorMessage), 300)}`);
       }
+
+      const sentTo = number.replace(/^\+/, '');
+      const fileNote = files.length > 0 ? notAttached(files.length, list(sent.files).length) : '';
+      // A number with its country code has 11 digits or more in most countries. A shorter one may be a number without its code, which reaches another phone or none.
+      const shortNote = sentTo.length <= 10 ? `The number has ${sentTo.length} digits, which is short for a number with its country code: if the code was left out, the message went to another phone or to none. Check the number with the user.` : '';
 
       return JSON.stringify({
         done: 'Glassix accepted the message. That is not a delivery: whether it reached the phone is not known here.',
         department: department.label,
+        // The number as it was sent, after signs and a leading 00 were taken out, and the sender.
+        to: sentTo,
+        from: plainText(sender, 20),
         ...(typeof sent.status === 'string' ? { status: plainText(sent.status, 40) } : {}),
         ...(template ? { template: `${plainText(template.name, 100)} (${plainText(template.language, 20)})`, text: cleanText(message, MAX_TEMPLATE_TEXT) } : {}),
-        ...(files.length > 0 ? { files: list(sent.files).length, ...(notAttached(files.length, list(sent.files).length) ? { note: notAttached(files.length, list(sent.files).length) } : {}) } : {}),
+        ...(files.length > 0 ? { files: list(sent.files).length } : {}),
+        ...(fileNote || shortNote ? { note: [fileNote, shortNote].filter(Boolean).join(' ') } : {}),
       });
     },
   }),

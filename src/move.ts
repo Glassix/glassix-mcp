@@ -110,11 +110,17 @@ async function differences(glassix: Glassix, from: Place, to: Place, before: Jso
     }
   }
 
-  const tags = list((after ?? before).tags).filter((tag): tag is string => typeof tag === 'string');
-  const known = tags.length > 0 ? await tagsOf(glassix, to) : [];
-  const unknown = known ? tags.filter((tag) => !known.some((each) => each.toLowerCase() === tag.toLowerCase())) : [];
-  if (unknown.length > 0) {
-    notes.push(`The tags were kept, but the new department does not list ${quoted(unknown.slice(0, 20))}: its agents cannot add that tag themselves, and list_tags there does not show it.`);
+  // Glassix keeps only the tags that the new department lists, and drops the others without a word.
+  const tagsIn = (ticket: Json): string[] => list(ticket.tags).filter((tag): tag is string => typeof tag === 'string');
+  const tags = tagsIn(before);
+  if (tags.length > 0) {
+    const arrived = after ? tagsIn(after) : await tagsOf(glassix, to);
+    const lost = arrived ? tags.filter((tag) => !arrived.some((each) => each.toLowerCase() === tag.toLowerCase())) : [];
+    if (lost.length > 0) {
+      notes.push(`${lost.length === 1 ? 'The tag' : 'The tags'} ${quoted(lost.slice(0, 20))} did not arrive: the new department does not list ${lost.length === 1 ? 'it' : 'them'}, and Glassix carries over only tags that it lists. The old conversation still shows ${lost.length === 1 ? 'it' : 'them'}. Tell the user; a note in the new conversation can say what the ${lost.length === 1 ? 'tag was' : 'tags were'}.`);
+    } else if (!arrived) {
+      notes.push('Glassix carries over only the tags that the new department lists: read the new conversation to see which arrived.');
+    }
   }
 
   // A numbered field keeps its text under its number, and each department says what its numbers mean.
@@ -145,10 +151,10 @@ export const MOVE_TOOLS: WriteTool[] = [
     name: 'move_conversation',
     title: 'Move conversation to another department',
     description:
-      'Move a Glassix conversation to another of the signed-in user\'s departments, in the same company. Glassix makes a new conversation there, with a NEW id, holding the messages, notes, files, customers, tags and fields, and closes the old one, which stays in the old department and shows where it went (movedTo). The connector writes the summary again in the new one. '
+      'Move a Glassix conversation to another of the signed-in user\'s departments, in the same company. Glassix makes a new conversation there, with a NEW id, holding the messages, notes, files, customers and fields, and closes the old one, which stays in the old department and shows where it went (movedTo). The connector writes the summary again in the new one. '
       + 'The new conversation is given to an agent who is available in the new department, not to its current owner, or waits there in the queue with no owner; a department that does not queue makes Glassix refuse the move when nobody is available. '
       + 'The new department may send the customer its greeting, whose text cannot be seen before: tell the user so before the move, since a customer who already got an answer is then greeted again. The answer says whether it was sent. '
-      + 'Tags and numbered fields are copied as they are, though the new department may not list those tags or may use the field numbers for other things. A snoozed conversation arrives snoozed, and Glassix does not show when the new one opens again. A closed conversation cannot be moved. Use the new id for anything after the move.' + BY_REQUEST,
+      + 'Only the tags that the new department lists arrive, and the answer names the ones that did not. Numbered fields are copied as they are, though the new department may use the field numbers for other things. A snoozed conversation arrives snoozed, and Glassix does not show when the new one opens again. A closed conversation cannot be moved. Use the new id for anything after the move.' + BY_REQUEST,
     destructive: true,
     input: {
       conversationId,
@@ -232,7 +238,7 @@ export const MOVE_TOOLS: WriteTool[] = [
 
       if (before.state === 'Snoozed') {
         const until = snoozedUntil(before);
-        notes.push(`The conversation was snoozed${until ? ` until ${until}, in the time of ${from.label}` : ''}. The new one is snoozed too, but Glassix does not show when it opens again: read it after that time to see that it did.`);
+        notes.push(`The conversation was snoozed${until ? ` until ${until}, in the time of ${from.label}` : ''}. The new one is snoozed too, but Glassix does not show when it opens again: read it after that time to see that it did. Setting the new one to Open may be answered with an error by Glassix although it opens: read the conversation before trying again.`);
       }
 
       notes.push(`Conversation ${id} in ${from.label} was closed by the move, and shows where it went.`);

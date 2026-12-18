@@ -331,3 +331,41 @@ test('a change that Glassix answers with 401 twice says that nothing was changed
 
   await assert.rejects(glassix.change(SALES, { method: 'POST', path: 'tickets/addnote/7', body: { text: 'x' } }), (error: UserError) => error.code === 'unauthorized' && error.message === 'Glassix did not accept the sign-in for this department, so nothing was changed. Glassix said: expired');
 });
+
+test('a reason from Glassix never carries the access token that was sent, nor anything shaped like one', async () => {
+  const { glassix } = fake([SALES], (request) => ({ status: 400, body: { message: `Invalid request. Authorization was Bearer ${request.bearer}, token ${request.bearer}, and eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl` } }));
+
+  await assert.rejects(glassix.call(SALES, { method: 'GET', path: 'tickets/get/7' }),
+    (error: UserError) => error.message === 'Glassix did not accept the request. Glassix said: Invalid request. Authorization was Bearer [removed], token [removed], and [removed]');
+  assert.equal(apiError(500, { message: 'Object reference not set. Bearer abcdefgh12345678 at X' }).message, 'Glassix answered with an error (HTTP 500). Glassix said: Object reference not set. Bearer [removed] at X Try again later.');
+});
+
+test('each sending limit is named with how long to wait, and a repeat to a number does not speak of a conversation', () => {
+  const { glassix, state } = fake([SALES]);
+  for (let sent = 0; sent < 10; sent++) {
+    glassix.countMessage();
+  }
+
+  assert.throws(() => glassix.countMessage(), (error: UserError) => error.code === 'rate_limited' && /at most 10 messages to people in a minute, and that many were sent in the last minute, so this one was not sent\. Wait a minute before sending more\./.test(error.message));
+  state.clock += 61_000;
+  for (let sent = 10; sent < 100; sent++) {
+    state.clock += 7_000;
+    glassix.countMessage();
+  }
+
+  state.clock += 61_000;
+  assert.throws(() => glassix.countMessage(), (error: UserError) => error.code === 'rate_limited' && /at most 100 messages to people in an hour, and that many were sent in the last hour, so this one was not sent\. The next one can go after 1970-01-01T01:16Z \(UTC\)\./.test(error.message));
+
+  const other = fake([SALES]).glassix;
+  other.countMessage('direct 15555550123 Hello', 'number');
+  assert.throws(() => other.countMessage('direct 15555550123 Hello', 'number'), (error: UserError) => error.code === 'sent_twice' && /already given for this number/.test(error.message) && !/conversation/.test(error.message));
+});
+
+test('a department name that is a slip of the hand away from one is answered with the close names', async () => {
+  const { glassix } = fake([SALES, SUPPORT, SUPPORT_TOO]);
+
+  await assert.rejects(glassix.departments('Suport'), (error: UserError) => /^This user has no department "Suport"\. Close names: /.test(error.message) && error.message.includes(SUPPORT.id) && error.message.includes(SUPPORT_TOO.id) && !error.message.includes('Sales')
+    && error.message.endsWith('Give a department\'s whole name or its whole id: who_am_i lists the departments.'));
+  await assert.rejects(glassix.departments('Sale'), (error: UserError) => error.message.includes('Close names: Sales. '));
+  await assert.rejects(glassix.departments('Billing'), (error: UserError) => !error.message.includes('Close names'));
+});

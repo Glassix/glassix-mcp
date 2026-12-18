@@ -44,6 +44,32 @@ export function plainText(text: string, maxLength: number): string {
 }
 
 // Text that keeps its line breaks: for messages.
+// Glassix's own words are passed on in an error, and a faulty endpoint could put a token into them. Nothing shaped like one is passed on, and never one of the connector's own.
+export function withoutSecrets(text: string, own: string[] = []): string {
+  const cleared = own.filter((secret) => secret.length >= 8).reduce((result, secret) => result.replaceAll(secret, '[removed]'), text);
+
+  return cleared.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [removed]').replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?/g, '[removed]');
+}
+
+// How many letters have to be changed, added or left out to make one text into the other, up to a limit: for telling a slip of the hand from another name.
+export function editDistance(one: string, other: string, limit: number): number {
+  if (Math.abs(one.length - other.length) > limit) {
+    return limit + 1;
+  }
+
+  let row = Array.from({ length: other.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= one.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= other.length; j++) {
+      next.push(Math.min((row[j] as number) + 1, (next[j - 1] as number) + 1, (row[j - 1] as number) + (one[i - 1] === other[j - 1] ? 0 : 1)));
+    }
+
+    row = next;
+  }
+
+  return Math.min(row[other.length] as number, limit + 1);
+}
+
 export function cleanText(text: string, maxLength: number): string {
   const clean = text
     .slice(0, MAX_RAW_LENGTH)
@@ -205,6 +231,17 @@ export function movedTo(ticket: unknown): { conversationId: number; department: 
   return found ? { conversationId: found.conversationId as number, department: typeof found.department === 'string' ? found.department : '' } : undefined;
 }
 
+// A move makes a new conversation and sets this time to the moment of the move, though the customer wrote nothing then.
+// So on a conversation that came by a move, a time within a minute of its opening is not the customer's, and is not given.
+const MOVE_MARGIN_MS = 60_000;
+export function customerLastWroteOf(ticket: unknown): string {
+  const source = object(ticket);
+  const wrote = Date.parse(String(source.lastCustomerMessageDateTime ?? ''));
+  const opened = Date.parse(String(source.open ?? ''));
+
+  return movedOf(source.movedFromTicketId, source.movedFromDepartmentId) && Math.abs(wrote - opened) <= MOVE_MARGIN_MS ? '' : date(source.lastCustomerMessageDateTime);
+}
+
 // A conversation as lists show it: who, what state, and when. The department is the name the user knows it by.
 export function conversationOf(ticket: unknown, department: string): Json {
   const source = object(ticket);
@@ -224,7 +261,7 @@ export function conversationOf(ticket: unknown, department: string): Json {
     lastActivity: date(source.lastActivity),
     closed: date(source.close),
     // When the customer last wrote in this conversation. WhatsApp takes a plain message only within 24 hours of the customer's last one.
-    customerLastWrote: date(source.lastCustomerMessageDateTime),
+    customerLastWrote: customerLastWroteOf(source),
     // A move makes a new conversation in the other department and closes this one. Glassix names both ends, so each can be found from the other.
     movedTo: movedOf(source.movedToTicketId, source.movedToDepartmentId),
     movedFrom: movedOf(source.movedFromTicketId, source.movedFromDepartmentId),

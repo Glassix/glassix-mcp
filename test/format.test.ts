@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answer, cannedReplyOf, cleanText, contactOf, conversationOf, fit, fullConversationOf, htmlToText, pageAnswer, plainText, statusOf, tagOf, userOf } from '../src/format.js';
+import { answer, cannedReplyOf, cleanText, contactOf, conversationOf, editDistance, fit, fullConversationOf, htmlToText, pageAnswer, plainText, statusOf, tagOf, userOf, withoutSecrets } from '../src/format.js';
 
 type Shown = { messages: Record<string, unknown>[]; note?: string; summary?: string; fields?: Record<string, string>; opened?: string };
 
@@ -421,4 +421,23 @@ test('a moved conversation names where it went and where it came from, and a con
   // The event of a move names the departments as Glassix calls them, without their ids.
   const [event] = fullConversationOf({ id: 7, transactions: [{ type: 'TicketMovedToDepartment', dateTime: '2026-12-18T21:34:55Z', text: '{"nextlDepartmentId":"11111111-1111-4111-8111-111111111111","nextDepartmentName":"Sales","originalDepartmentName":"Support"}' }] }, 'Support', 10).messages as Record<string, unknown>[];
   assert.deepEqual(event, { at: '2026-12-18T21:34:55Z', kind: 'TicketMovedToDepartment', toDepartment: 'Sales', fromDepartment: 'Support' });
+});
+
+test('on a conversation that came by a move, the time of the move is not given as the customer\'s last message', () => {
+  const from = { movedFromTicketId: 7, movedFromDepartmentId: '22222222-2222-4222-8222-222222222222' };
+  // Glassix sets the time to the move, or to the greeting a second later. The customer wrote nothing then.
+  assert.equal(conversationOf({ id: 9, ...from, open: '2026-12-18T22:54:31.2Z', lastCustomerMessageDateTime: '2026-12-18T22:54:33Z' }, 'Sales').customerLastWrote, undefined);
+  // Once the customer writes, the time is theirs.
+  assert.equal(conversationOf({ id: 9, ...from, open: '2026-12-18T22:54:31Z', lastCustomerMessageDateTime: '2026-12-19T08:00:00Z' }, 'Sales').customerLastWrote, '2026-12-19T08:00:00Z');
+  // A conversation that did not come by a move keeps a time close to its opening: a customer's message opened it.
+  assert.equal(conversationOf({ id: 9, open: '2026-12-18T22:54:31Z', lastCustomerMessageDateTime: '2026-12-18T22:54:33Z' }, 'Sales').customerLastWrote, '2026-12-18T22:54:33Z');
+});
+
+test('a text of Glassix that holds something shaped like a token is passed on without it', () => {
+  assert.equal(withoutSecrets('Bad request. Authorization was Bearer abc.def-123456 for ticket 5'), 'Bad request. Authorization was Bearer [removed] for ticket 5');
+  assert.equal(withoutSecrets('token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl here'), 'token [removed] here');
+  assert.equal(withoutSecrets('It was opaque-token-1234 twice: opaque-token-1234', ['opaque-token-1234']), 'It was [removed] twice: [removed]');
+  // Ordinary words and ids stay, and a short text is never taken for a token of the connector.
+  assert.equal(withoutSecrets('Ticket 7 in 22222222-2222-4222-8222-222222222222 is closed', ['short', '']), 'Ticket 7 in 22222222-2222-4222-8222-222222222222 is closed');
+  assert.deepEqual([editDistance('contractcohn', 'contractcohen', 2), editDistance('suport', 'support', 2), editDistance('sales', 'support', 2), editDistance('', 'ab', 2), editDistance('same', 'same', 2)], [1, 1, 3, 2, 0]);
 });

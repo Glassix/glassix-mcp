@@ -609,7 +609,7 @@ test('a message without a conversation goes to one number, and the answer says i
 
   const result = await run(glassix, 'send_message_without_conversation', { ...message, department: 'Sales' });
 
-  assert.deepEqual(result, { done: 'Glassix accepted the message. That is not a delivery: whether it reached the phone is not known here.', department: 'Sales', status: 'Sent' });
+  assert.deepEqual(result, { done: 'Glassix accepted the message. That is not a delivery: whether it reached the phone is not known here.', department: 'Sales', to: '15555550123', from: '15555550100', status: 'Sent' });
   assert.deepEqual([state.requests[0]!.method, pathOf(state.requests[0]!), state.requests[0]!.body], ['POST', 'protocols/send', { protocolType: 'SMS', from: '15555550100', to: '15555550123', text: 'Your order is ready.' }]);
 });
 
@@ -882,7 +882,7 @@ test('a message without a conversation carries files on WhatsApp only', async ()
 
   const result = await run(glassix, 'send_message_without_conversation', message);
 
-  assert.deepEqual(result, { done: 'Glassix accepted the message. That is not a delivery: whether it reached the phone is not known here.', department: 'Sales', status: 'Pending', files: 1 });
+  assert.deepEqual(result, { done: 'Glassix accepted the message. That is not a delivery: whether it reached the phone is not known here.', department: 'Sales', to: '15555550123', from: '15555550100', status: 'Pending', files: 1 });
   assert.deepEqual(state.requests[0]!.body, { protocolType: 'WhatsApp', from: '15555550100', to: '15555550123', text: 'Your invoice.', files: [PDF] });
   // The same text with another file is another message, the same one again is a repeat.
   await assert.rejects(run(glassix, 'send_message_without_conversation', message), (error: UserError) => error.code === 'sent_twice');
@@ -1038,4 +1038,77 @@ test('a text that is too long is refused in the same words everywhere, which say
 
   await assert.rejects(run(glassix, 'send_message', { conversationId: 7, department: 'Support', text: 'Renew?', buttons: [{ title: 'a'.repeat(21) }] }), /Too long: at most 20 characters, where most emoji count as two\./);
   await assert.rejects(run(glassix, 'add_note', { conversationId: 7, department: 'Support', text: 'a'.repeat(4001) }), /Too long: at most 4000 characters, where most emoji count as two\./);
+});
+
+test('the copy that a move closed is not changed, and "already so" does not hide where the conversation went', async () => {
+  const moved = { state: 'Closed', movedToTicketId: 9, movedToDepartmentId: SALES.id };
+  const refusal = /^Conversation 7 was moved to another department, which closed it, so nothing was changed\. It goes on there as conversation 9, in the department 11111111-1111-4111-8111-111111111111: use that id and that department\./;
+  // Glassix would carry out "the next available agent" on a closed conversation and take its owner away. So it is not asked.
+  const available = world(() => OK, moved);
+  await assert.rejects(run(available.glassix, 'assign_conversation', { conversationId: 7, assignee: 'available', department: 'Support' }), (error: UserError) => error.code === 'closed' && refusal.test(error.message));
+  assert.deepEqual(changes(available.state.requests), []);
+
+  // Closing it, or giving it to the owner it has, is refused by Glassix. The answer names the move, and not "already so".
+  const refusing = world(() => ({ status: 400, body: { message: 'Ticket is closed' } }), moved);
+  await assert.rejects(run(refusing.glassix, 'set_conversation_state', { conversationId: 7, state: 'Closed', department: 'Support' }), (error: UserError) => error.code === 'closed' && refusal.test(error.message));
+  await assert.rejects(run(refusing.glassix, 'assign_conversation', { conversationId: 7, assignee: 'me', department: 'Support' }), (error: UserError) => error.code === 'closed' && refusal.test(error.message));
+
+  // A closed conversation that was not moved is still "already closed", and is not given to the next available agent either.
+  const closed = world(() => ({ status: 400, body: { message: 'Ticket is closed' } }), { state: 'Closed' });
+  assert.match((await run(closed.glassix, 'set_conversation_state', { conversationId: 7, state: 'Closed', department: 'Support' })).done, /already Closed/);
+  await assert.rejects(run(world(() => OK, { state: 'Closed' }).glassix, 'assign_conversation', { conversationId: 7, assignee: 'available', department: 'Support' }), (error: UserError) => error.code === 'closed' && /Set it to Open first/.test(error.message));
+});
+
+test('a file is not sent into an SMS conversation, and a failed SMS is not explained with the rule of WhatsApp', async () => {
+  const sms = world(() => OK, { primaryProtocolType: 'SMS' });
+  await assert.rejects(run(sms.glassix, 'send_message', { conversationId: 7, text: 'Your invoice', files: ['https://files.example.com/invoice.pdf'], department: 'Support' }),
+    (error: UserError) => error.code === 'no_file_on_sms' && error.message === 'Conversation 7 is on SMS, which carries no file, so nothing was sent. Write the file\'s link in the text instead, or send the file on another channel, if the user wants that.');
+  assert.deepEqual(changes(sms.state.requests), []);
+
+  const failed = (channel: string) => world(() => ({ status: 200, body: { status: 'Failed' } }), { primaryProtocolType: channel }).glassix;
+  await assert.rejects(run(failed('SMS'), 'send_message', { conversationId: 7, text: 'Hello', department: 'Support' }), (error: UserError) => error.code === 'not_sent' && /Glassix gives no reason here/.test(error.message) && !/WhatsApp/.test(error.message));
+  await assert.rejects(run(failed('WhatsApp'), 'send_message', { conversationId: 7, text: 'Hello', department: 'Support' }), (error: UserError) => error.code === 'not_sent' && /On WhatsApp this happens/.test(error.message));
+});
+
+test('on WhatsApp, a conversation that came by a move does not count the move as a message of the customer', async () => {
+  const now = new Date().toISOString();
+  const moved = { primaryProtocolType: 'WhatsApp', movedFromTicketId: 5, movedFromDepartmentId: SALES.id, open: now, lastCustomerMessageDateTime: now };
+  const result = await run(world(() => ({ status: 200, body: { status: 'Pending' } }), moved).glassix, 'send_message', { conversationId: 7, text: 'Hello', department: 'Support' });
+  assert.match(result.note, /^The customer has not written in this conversation since it was moved here, and Glassix does not show when they last wrote before that\. WhatsApp delivers a plain message only within 24 hours/);
+
+  // The same times on a conversation that did not come by a move are a customer who has just written.
+  const fresh = await run(world(() => ({ status: 200, body: { status: 'Pending' } }), { primaryProtocolType: 'WhatsApp', open: now, lastCustomerMessageDateTime: now }).glassix, 'send_message', { conversationId: 7, text: 'Hello', department: 'Support' });
+  assert.equal(fresh.note, undefined);
+});
+
+test('a refusal that Glassix words without a way on gets one from the connector', async () => {
+  const tags = world(() => ({ status: 400, body: { message: 'Minimum tags required before closing a ticket is 1' } }));
+  await assert.rejects(run(tags.glassix, 'set_conversation_state', { conversationId: 7, state: 'Closed', department: 'Support' }),
+    (error: UserError) => error.code === 'bad_request' && /Glassix said: Minimum tags required before closing a ticket is 1\. Note from the connector: this department wants that many tags on a conversation before it is closed\. Add them with add_tags \(list_tags shows the department's tags\), then close it\.$/.test(error.message));
+
+  const user = world(() => ({ status: 400, body: { message: 'The next owner \'dan@acme.example\' does not exist.' } }));
+  await assert.rejects(run(user.glassix, 'assign_conversation', { conversationId: 7, assignee: 'dan@acme.example', department: 'Support' }), (error: UserError) => /does not exist\. Note from the connector: list_users shows the department's users, with their ids and user names\.$/.test(error.message));
+});
+
+test('a snooze until a date alone says at which hour that is', async () => {
+  const day = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+  const result = await run(world().glassix, 'set_conversation_state', { conversationId: 7, state: 'Snoozed', snoozeUntil: day, department: 'Support' });
+  assert.equal(result.opensAgain, `${day}T00:00:00Z`);
+  assert.match(result.note, /^snoozeUntil was a date alone, which is read as 00:00 UTC/);
+
+  const timed = await run(world().glassix, 'set_conversation_state', { conversationId: 7, state: 'Snoozed', snoozeUntil: `${day}T09:00:00+02:00`, department: 'Support' });
+  assert.equal(timed.note, undefined);
+});
+
+test('a message without a conversation says which number it went to, and a short number is named as one', async () => {
+  const { glassix } = fake([SALES], () => ({ status: 200, body: { status: 'Sent' } }));
+  const base = { channel: 'SMS', from: '15555550100', text: 'Your order is ready.', department: 'Sales' };
+
+  const result = await run(glassix, 'send_message_without_conversation', { ...base, to: '+1 (555) 555-0123' });
+  assert.deepEqual([result.to, result.from, result.note], ['15555550123', '15555550100', undefined]);
+  // A number without its country code that does not start with 0 cannot be told from a short number of a small country, so it is sent and said.
+  const short = await run(glassix, 'send_message_without_conversation', { ...base, to: '545553013' });
+  assert.match(short.note, /^The number has 9 digits, which is short for a number with its country code/);
+  // The same text to the same number, written another way: there is no conversation to read.
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...base, to: '0015555550123' }), (error: UserError) => error.code === 'sent_twice' && /already given for this number/.test(error.message) && !/Read the conversation/.test(error.message));
 });

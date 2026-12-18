@@ -176,7 +176,7 @@ test('a conversation that Glassix closed meanwhile is named as closed after the 
 test('the answer says what the move changed besides the department', async () => {
   const { glassix } = world({
     before: { tags: ['vip', 'Refund'], field2: 'A-1001', field3: 'SAVE10', field5: 'kept' },
-    after: { owner: { id: '00000000-0000-0000-0000-000000000000' }, state: 'Pending', tags: ['vip', 'Refund'], field2: 'A-1001', field3: 'SAVE10', field5: 'kept' },
+    after: { owner: { id: '00000000-0000-0000-0000-000000000000' }, state: 'Pending', tags: ['VIP'], field2: 'A-1001', field3: 'SAVE10', field5: 'kept' },
     salesTags: [{ name: 'VIP' }],
     salesFields: fields({ field2: 'Region', field3: 'Coupon', field5: 'Old' }, ['field5']),
     supportFields: fields({ field2: 'Order number', field3: 'coupon', field5: 'Old' }),
@@ -187,7 +187,8 @@ test('the answer says what the move changed besides the department', async () =>
   assert.deepEqual(notes.slice(0, -2), [
     'The owner was dana@acme.example; in the new department the conversation has no owner and waits in the queue.',
     'The state was Open; the new conversation is Pending.',
-    'The tags were kept, but the new department does not list "Refund": its agents cannot add that tag themselves, and list_tags there does not show it.',
+    // Glassix carries over only the tags that the new department lists, in that department's spelling.
+    'The tag "Refund" did not arrive: the new department does not list it, and Glassix carries over only tags that it lists. The old conversation still shows it. Tell the user; a note in the new conversation can say what the tag was.',
     'field2 kept its text under its number: in Support it is "Order number", in Sales it is "Region".',
     'field5 kept its text, but the new department has turned field5 off, so its agents do not see it.',
   ]);
@@ -299,7 +300,7 @@ test('the answer says whether the new department greeted the customer, and what 
 
   const snoozed = { state: 'Snoozed', transactions: [{ type: 'TicketSnoozed', text: '{"byUserName":"dana@acme.example","awakeOn":"19-12-2026 09:00"}' }] };
   const { notes } = await run(world({ before: snoozed, after: { state: 'Snoozed' } }).glassix, { conversationId: 7, toDepartment: 'Sales', department: 'Support' });
-  assert.ok(notes.includes('The conversation was snoozed until 19-12-2026 09:00, in the time of Support. The new one is snoozed too, but Glassix does not show when it opens again: read it after that time to see that it did.'));
+  assert.ok(notes.includes('The conversation was snoozed until 19-12-2026 09:00, in the time of Support. The new one is snoozed too, but Glassix does not show when it opens again: read it after that time to see that it did. Setting the new one to Open may be answered with an error by Glassix although it opens: read the conversation before trying again.'));
 });
 
 test('a conversation that was already moved is not sent back to be reopened: the answer names where it went', async () => {
