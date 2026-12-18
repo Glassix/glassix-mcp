@@ -2,7 +2,7 @@
 // They are marked as not read-only, so an app that goes by the marks asks the user before one runs.
 import { z } from 'zod';
 import { UserError } from './config.js';
-import { answer, conversationOf, date, filesOf, type Json, plainText } from './format.js';
+import { answer, buttonsOf, conversationOf, date, filesOf, type Json, plainText } from './format.js';
 import { type Glassix, MAX_CONVERSATION_BYTES, type Place } from './glassix.js';
 import { CHANNELS_MAX_AGE_MS, dateTime, define, FIELDS_MAX_AGE_MS, GUID, list, object, phoneOf, type ReadTool, remember, TAGS_MAX_AGE_MS, utc } from './tools.js';
 
@@ -69,24 +69,26 @@ const checked = (maxLength: number, isOneLine: boolean) => z.string().max(maxLen
     context.addIssue({ code: 'custom', message: problem });
   }
 });
-// What is wrong with the link of a file, or nothing. Glassix opens the link, never the connector, and the connector passes on only a link to a public place.
-function problemInLink(value: string): string | undefined {
+// What is wrong with the link of a file or of a button, or nothing. The connector never opens it: Glassix downloads a file, and a customer opens a button's link.
+// Either way the connector passes on only a link to a public place.
+function problemInLink(value: string, of: 'file' | 'button' = 'file'): string | undefined {
   const link = value.trim();
+  const which = of === 'file' ? 'The link of a file' : 'The link of a button';
   if (/\s/u.test(link) || link.search(UNSEEN) >= 0 || !URL.canParse(link)) {
-    return 'Give the whole link of the file, such as https://files.example.com/price-list.pdf.';
+    return of === 'file' ? 'Give the whole link of the file, such as https://files.example.com/price-list.pdf.' : 'Give the whole link that the button opens, such as https://www.example.com/order.';
   }
 
   const { protocol, username, password, port, hostname } = new URL(link);
   if (protocol !== 'https:') {
-    return 'The link of a file must start with https://.';
+    return `${which} must start with https://.`;
   }
 
   if (username || password) {
-    return 'Leave the user name and password out of the link: Glassix opens only a link that needs no sign-in.';
+    return of === 'file' ? 'Leave the user name and password out of the link: Glassix opens only a link that needs no sign-in.' : 'Leave the user name and password out of the link: the customer would see them.';
   }
 
   return port || !PUBLIC_HOST.test(hostname) || INSIDE_A_NETWORK.test(hostname)
-    ? 'The link of a file must be on a public host name, such as files.example.com, with no port: Glassix cannot open an address made of numbers or a place inside a network.'
+    ? `${which} must be on a public host name, such as ${of === 'file' ? 'files' : 'www'}.example.com, with no port: ${of === 'file' ? 'Glassix cannot open' : 'a customer cannot reach'} an address made of numbers or a place inside a network.`
     : undefined;
 }
 
@@ -110,6 +112,41 @@ const linksOf = (files: string[] | undefined): string[] => [...new Set((files ??
 const LEFT_OUT = 'Glassix leaves out a file that it could not download, that is too large, or whose kind the department does not allow';
 const notAttached = (asked: number, attached: number): Json => (attached >= asked ? {} : {
   note: `${attached > 0 ? `Only ${attached} of the ${asked} files ${attached === 1 ? 'was' : 'were'} attached.` : asked === 1 ? 'The file was not attached.' : `None of the ${asked} files was attached.`} ${LEFT_OUT}, and the message went out without it. Tell the user.`,
+});
+
+// Buttons, as Glassix sends them: one card whose words are the message's text. On WhatsApp the card becomes an interactive message with up to 3 reply buttons,
+// whose titles WhatsApp cuts at 20 characters and whose text it takes up to 1,024. A link button is a line of the text there, and a real button in web chat.
+const MAX_BUTTONS = 3;
+const MAX_BUTTON_TITLE = 20;
+const MAX_TEXT_WITH_BUTTONS = 1_024;
+// The channels where Glassix sends the buttons of an agent's message. Elsewhere it sends the text and drops them, with no error.
+const BUTTON_CHANNELS = ['WhatsApp', 'Web'];
+const buttonList = z.array(z.strictObject({
+  title: name(MAX_BUTTON_TITLE).describe(`What the button says, up to ${MAX_BUTTON_TITLE} characters, on one line.`),
+  link: z.string().max(MAX_LINK_LENGTH).superRefine((value, context) => {
+    const problem = problemInLink(value, 'button');
+    if (problem) {
+      context.addIssue({ code: 'custom', message: problem });
+    }
+  }).optional().describe('A https link that the button opens. Left out, the button is a reply: the customer\'s answer is its title.'),
+})).min(1).max(MAX_BUTTONS).superRefine((buttons, context) => {
+  const titles = buttons.map((button) => button.title.trim().toLowerCase());
+  if (new Set(titles).size < titles.length) {
+    context.addIssue({ code: 'custom', message: 'Give each button another title: WhatsApp refuses two buttons with the same title.' });
+  }
+});
+type Button = { title: string; link?: string | undefined };
+// What Glassix stored is compared with what was asked, as for files. On WhatsApp the customer may see the buttons in another form, which is said too.
+function buttonsNote(asked: number, stored: number, channel: string): Json {
+  const said = [
+    ...(stored < asked ? [stored === 0 ? 'Glassix\'s answer does not show the buttons, so they may not have been sent: read the conversation to see what went out, and tell the user.' : `Glassix stored only ${stored} of the ${asked} buttons. Tell the user.`] : []),
+    ...(channel === 'WhatsApp' ? ['On WhatsApp a link button arrives as a line of the text with its link, and on some numbers the reply buttons arrive as numbered options in the text.'] : []),
+  ];
+
+  return said.length > 0 ? { note: said.join(' ') } : {};
+}
+const cardOf = (text: string, buttons: Button[]): Json => ({
+  templates: [{ subtitle: text, buttons: buttons.map(({ title, link }) => (link ? { title: title.trim(), type: 'web_url', uri: new URL(link.trim()).href } : { title: title.trim(), type: 'text' })) }],
 });
 
 export const conversationId = z.number().int().positive().describe('The conversation\'s id (its ticket id), as the read tools return it.');
@@ -302,27 +339,51 @@ export const WRITE_TOOLS: WriteTool[] = [
     name: 'send_message',
     title: 'Send message',
     description:
-      'Send a message to the customer of a Glassix conversation, on the conversation\'s channel, as the signed-in user: a text, files, or both. The customer receives it and it cannot be taken back. The conversation must not be closed, and the user must own it or take part in it. A snoozed or pending conversation opens again when a message is sent. '
-      + 'The status in the answer says where the message is on its way to the customer: Pending at first; read the conversation later to see whether it was delivered. attachments in the answer names the files that Glassix attached. A file keeps its own name only when the link\'s server gives one; otherwise Glassix names it. The connector sends at most 10 messages a minute, and does not send the same message to a conversation twice within a minute.' + BY_REQUEST,
+      'Send a message to the customer of a Glassix conversation, on the conversation\'s channel, as the signed-in user: a text, files, or both, or a text with buttons. The customer receives it and it cannot be taken back. The conversation must not be closed, and the user must own it or take part in it. A snoozed or pending conversation opens again when a message is sent. '
+      + 'The status in the answer says where the message is on its way to the customer: Pending at first; read the conversation later to see whether it was delivered. attachments in the answer names the files that Glassix attached, and buttons the buttons it stored. A file keeps its own name only when the link\'s server gives one; otherwise Glassix names it. The connector sends at most 10 messages a minute, and does not send the same message to a conversation twice within a minute.' + BY_REQUEST,
     destructive: true,
     input: {
       conversationId,
-      text: text(MAX_MESSAGE_LENGTH).optional().describe('The message, as plain text: the customer receives the words as written. Glassix takes out what looks like an html tag, such as <script>, and does not fill in a {{variable}} of a canned reply. It can be left out when files are given.'),
-      files: links.describe(`${FILES} How a file arrives depends on the channel.`),
+      text: text(MAX_MESSAGE_LENGTH).optional().describe(`The message, as plain text: the customer receives the words as written. Glassix takes out what looks like an html tag, such as <script>, and does not fill in a {{variable}} of a canned reply. It can be left out when files are given. With buttons it is needed, and at most ${MAX_TEXT_WITH_BUTTONS} characters.`),
+      files: links.describe(`${FILES} How a file arrives depends on the channel. Not with buttons.`),
+      buttons: buttonList.optional().describe(`Up to ${MAX_BUTTONS} buttons under the text: reply buttons, whose title becomes the customer's answer, or buttons that open a link. Only in a conversation on WhatsApp or web chat: on other channels Glassix would send the text without them, so they are refused. `
+        + 'On WhatsApp a link button arrives as a line of the text with its link, and on some WhatsApp numbers the reply buttons arrive as numbered options in the text. Give a link only when the user gave it or asked for it.'),
       department: itsDepartment,
     },
-    async run(glassix, { text: message, files: given, ...conversation }) {
+    async run(glassix, { text: message, files: given, buttons, ...conversation }) {
       const files = linksOf(given);
       if (message === undefined && files.length === 0) {
-        throw new UserError('Give a text, files, or both.');
+        throw new UserError(buttons ? 'Give the text that the buttons go with.' : 'Give a text, files, or both.');
       }
 
+      if (buttons && files.length > 0) {
+        throw new UserError('Send the files and the buttons in two messages: WhatsApp sends a message with buttons without its files.');
+      }
+
+      if (buttons && message !== undefined && message.length > MAX_TEXT_WITH_BUTTONS) {
+        throw new UserError(`A text with buttons can have at most ${MAX_TEXT_WITH_BUTTONS} characters, where most emoji count as two: WhatsApp cuts a longer one. Send the rest in another message.`);
+      }
+
+      let channel = '';
       const { department, value } = await change(glassix, conversation, 'POST', 'send', {
-        body: { ...(message === undefined ? {} : { text: message }), ...(files.length > 0 ? { files } : {}) },
-        reachesCustomer: [sameText(message ?? ''), ...files].join(' '),
+        body: buttons ? cardOf(message as string, buttons) : { ...(message === undefined ? {} : { text: message }), ...(files.length > 0 ? { files } : {}) },
+        reachesCustomer: [sameText(message ?? ''), ...files, ...(buttons ?? []).map(({ title, link }) => `[${sameText(title)} ${link ? new URL(link.trim()).href : ''}]`)].join(' '),
+        // Glassix takes buttons on every channel and drops them without a word on most, so the conversation's channel is read first.
+        ...(buttons ? {
+          prepare: async (place: Place, current: () => Promise<Json>) => {
+            const found = (await current()).primaryProtocolType;
+            channel = typeof found === 'string' ? found : '';
+            if (!BUTTON_CHANNELS.includes(channel)) {
+              throw new UserError(`Conversation ${conversation.conversationId} is on ${channel && channel !== 'Undefined' ? plainText(channel, 40) : 'a channel Glassix did not name'}, where Glassix sends the text of a message without its buttons, so nothing was sent. Buttons reach a customer on WhatsApp and web chat only. Write the choices in the text instead, if the user wants that.`, 'buttons_not_sent');
+            }
+
+            return {};
+          },
+        } : {}),
       });
-      const { status, dateTime: at, attachments } = object(value);
+      const { status, dateTime: at, attachments, payload } = object(value);
       const attached = filesOf(attachments);
+      const stored = buttonsOf(payload).buttons;
       // With no text and no file left, what went to the customer is a message with nothing in it.
       if (message === undefined && attached.length === 0) {
         throw new UserError(`Glassix ${files.length === 1 ? 'did not attach the file' : `attached none of the ${files.length} files`} and still sent the message, so the customer got an empty message. It cannot be taken back: tell the user. ${LEFT_OUT}. Before trying again, check that each link opens the file itself with no sign-in.`, 'empty_message');
@@ -337,7 +398,9 @@ export const WRITE_TOOLS: WriteTool[] = [
         ...(typeof status === 'string' ? { status: plainText(status, 40) } : {}),
         ...(date(at) ? { at: date(at) } : {}),
         ...(attached.length > 0 ? { attachments: attached } : {}),
+        ...(stored.length > 0 ? { buttons: stored } : {}),
         ...notAttached(files.length, attached.length),
+        ...(buttons ? buttonsNote(buttons.length, stored.length, channel) : {}),
       });
     },
   }),

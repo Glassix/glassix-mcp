@@ -199,6 +199,41 @@ test('a summary keeps its lines, a long field is read whole, and what Glassix wr
   assert.deepEqual(shown.messages.map((message) => message.unreadable ?? false), [false, true, false, false]);
 });
 
+test('the buttons of a message are read as plain lines, and a message that holds only buttons is not unreadable', () => {
+  const hidden = String.fromCodePoint(0xe0041);
+  const shown = fullConversationOf({
+    id: 1,
+    transactions: [
+      // As Glassix stores a message with one card: no text of its own.
+      { dateTime: '2026-12-03T10:00:00Z', type: 'Message', text: '', payload: { templates: [{ subtitle: 'Shall we call you\r\ntomorrow?', coverImageUrl: 'https://storage.example.com/cover.jpg?sig=SECRET', buttons: [
+        { title: 'Yes', type: 'text' },
+        { title: `No${hidden}`, type: 'postback', data: 'NO-PAYLOAD' },
+        { title: 'Order page', type: 'web_url', uri: 'https://www.example.com/orders/1001?token=SECRET#top' },
+        { title: 'Call us', type: 'phone_number', phoneNumber: '+15555550100' },
+        { title: 'Odd', type: 'web_url', uri: 'javascript:alert(1)' },
+        { title: '', type: 'text' },
+      ] }], quickReplies: [], enableFreeTextInput: false } },
+      // A carousel with titles, a list, and quick replies beside a text.
+      { dateTime: '2026-12-03T10:01:00Z', type: 'Message', text: 'Pick one', payload: { templates: [{ title: 'Red', buttons: [{ title: 'Buy red', type: 'text' }] }, { title: 'Blue &lt;new&gt;', itemsList: { items: [{ title: 'Buy blue' }] } }], quickReplies: [{ title: 'Neither', imageUrl: 'https://storage.example.com/x.png' }] } },
+      // A message that the text already holds whole is not repeated.
+      { dateTime: '2026-12-03T10:02:00Z', type: 'Message', text: 'Same', payload: { templates: [{ subtitle: 'Same', buttons: [{ title: 'Ok', type: 'text' }] }] } },
+      { dateTime: '2026-12-03T10:03:00Z', type: 'Message', text: '', payload: { templates: [] } },
+      // A note never shows a payload.
+      { dateTime: '2026-12-03T10:04:00Z', type: 'Note', html: '<p>Inner</p>', payload: { quickReplies: [{ title: 'Hidden' }] } },
+    ],
+  }, 'Sales', 10) as Shown;
+
+  assert.deepEqual(shown.messages.map(({ text, buttons, unreadable }) => ({ text, buttons, unreadable })), [
+    { text: 'Shall we call you\ntomorrow?', buttons: ['Yes', 'No', 'Order page (link: https://www.example.com/orders/1001)', 'Call us (phone: +15555550100)', 'Odd'], unreadable: undefined },
+    { text: 'Pick one\n\nRed\n\nBlue <new>', buttons: ['Buy red', 'Buy blue', 'Neither'], unreadable: undefined },
+    { text: 'Same', buttons: ['Ok'], unreadable: undefined },
+    { text: undefined, buttons: undefined, unreadable: true },
+    { text: 'Inner', buttons: undefined, unreadable: undefined },
+  ]);
+  // Nothing after a ? of a link, no picture's address and no postback data is passed on.
+  assert.ok(!/SECRET|storage\.example|NO-PAYLOAD|javascript/.test(JSON.stringify(shown)));
+});
+
 test('html keeps nothing of what is inside a tag or a comment', () => {
   assert.equal(htmlToText('<img alt="a>b" src="https://files.example/x.jpg?signature=SECRET">Seen'), 'Seen');
   assert.equal(htmlToText("<a href='https://files.example/?a=1>2&signature=SECRET'>link</a>"), 'link');

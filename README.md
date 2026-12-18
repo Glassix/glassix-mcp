@@ -35,24 +35,24 @@ Open Settings, Developer, Edit Config, and add the server to `claude_desktop_con
   "mcpServers": {
     "glassix": {
       "command": "npx",
-      "args": ["-y", "glassix-mcp@0.6.0"],
+      "args": ["-y", "glassix-mcp@0.7.0"],
       "env": { "GLASSIX_WORKSPACE": "your-workspace" }
     }
   }
 }
 ```
 
-Restart Claude Desktop. If it cannot start `npx` on Windows, use `"command": "cmd"` and `"args": ["/c", "npx", "-y", "glassix-mcp@0.6.0"]`.
+Restart Claude Desktop. If it cannot start `npx` on Windows, use `"command": "cmd"` and `"args": ["/c", "npx", "-y", "glassix-mcp@0.7.0"]`.
 
 ### Claude Code
 
 ```
-claude mcp add glassix --env GLASSIX_WORKSPACE=your-workspace -- npx -y glassix-mcp@0.6.0
+claude mcp add glassix --env GLASSIX_WORKSPACE=your-workspace -- npx -y glassix-mcp@0.7.0
 ```
 
 This adds it for the project you are in. Add `--scope user` to have it in every project.
 
-The version is written out (`@0.6.0`), so that a new version runs only when you choose it. See [Updating](#updating).
+The version is written out (`@0.7.0`), so that a new version runs only when you choose it. See [Updating](#updating).
 
 ## Build it from this repository
 
@@ -122,7 +122,7 @@ These tools change something in Glassix:
 
 | Tool | What it does |
 |---|---|
-| Send message (`send_message`) | Sends a message to the customer of a conversation, on the conversation's channel: a text, files given as links, or both. |
+| Send message (`send_message`) | Sends a message to the customer of a conversation, on the conversation's channel: a text, files given as links, or both. On WhatsApp and web chat, a text can carry up to 3 buttons. |
 | Add note (`add_note`) | Adds an internal note to a conversation. The customer never sees it. |
 | Create conversation (`create_conversation`) | Opens a conversation with one customer on WhatsApp, SMS or email. Nothing is sent to the customer unless the greeting is asked for. The department needs a number or address of its own on that channel; which one the conversation writes from cannot be chosen. |
 | Set conversation state (`set_conversation_state`) | Closes, reopens, snoozes or sets as pending. |
@@ -160,8 +160,9 @@ Every tool works through the documented [Glassix public API](https://docs.glassi
 - A numbered field that the department turned off is not written, because its agents would never see the value. It can still be cleared.
 - Setting your status with no department sets it in every department you are in, up to 20. Do Not Disturb stays as it was unless you say otherwise.
 - A file is sent as an https link, at most 5 in a message. Glassix downloads the file and attaches it. The server opens no link and reads no file from your computer: it passes the link to Glassix inside the request, and to no other place. A link must be on a public host name and need no sign-in; a link with a user name, a port, an address made of numbers or a name inside a network is refused. Glassix sends the message without a file that it could not download, that is too large, or whose kind the department does not allow, and reports no error, so the tool counts what was attached and says when a file is missing.
+- A message can carry up to 3 buttons under its text: reply buttons, whose title becomes the customer's answer, and buttons that open an https link. A title has up to 20 characters and the text up to 1,024, as WhatsApp allows; two buttons with the same title, or buttons and files in one message, are refused. Buttons go only to a conversation on WhatsApp or web chat: on the other channels Glassix sends the text and drops the buttons without an error, so the tool refuses them there. On WhatsApp a link button arrives as a line of the text, and on some WhatsApp numbers the reply buttons arrive as numbered options. A button's link gets the same checks as a file's link. "Get conversation" shows a message's buttons as lines of text: a link without the part after a `?`.
 - Moving a conversation to another department makes a new conversation there, with a new id, and closes the old one, which stays in its department. The messages, notes, files, customers, tags, numbered fields and summary are copied. The new conversation goes to an agent who is available in the new department, not to its owner, or waits there in the queue with no owner; a department that does not queue makes Glassix refuse the move when nobody is available. The new department may send the customer its greeting, so a move counts as a message to a person. Tags and fields are copied as they are, though the new department may not list those tags or may use a field's number for something else: the answer says so, and names the old and the new conversation. A conversation is moved only to a department you are in, and only between departments of one company. A closed conversation cannot be moved. Moving a conversation to the department it is in is answered as already so.
-- A file on your computer, buttons and message templates cannot be sent, and a conversation cannot be deleted.
+- A file on your computer and message templates cannot be sent, and a conversation cannot be deleted.
 
 ### Export
 
@@ -223,7 +224,7 @@ No token is ever written to a file or a log, and no tool returns one.
 ## Updating
 
 - **Extension**: download the new `.mcpb` from the [latest release](https://github.com/Glassix/glassix-mcp/releases/latest) and open it with Claude Desktop, as when you installed it.
-- **npm**: change the version in your configuration, such as `glassix-mcp@0.6.0`, to the new one, and restart the app. The [releases](https://github.com/Glassix/glassix-mcp/releases) list the versions and what changed.
+- **npm**: change the version in your configuration, such as `glassix-mcp@0.7.0`, to the new one, and restart the app. The [releases](https://github.com/Glassix/glassix-mcp/releases) list the versions and what changed.
 - **From this repository**:
 
   ```
@@ -270,13 +271,13 @@ Builds the Claude Desktop extension, `build/glassix-mcp-<version>.mcpb`, and pri
 
 ```
 npx @anthropic-ai/mcpb@2.1.2 validate manifest.json
-npx @anthropic-ai/mcpb@2.1.2 info build/glassix-mcp-0.6.0.mcpb
+npx @anthropic-ai/mcpb@2.1.2 info build/glassix-mcp-0.7.0.mcpb
 ```
 
 ### Releasing
 
 1. Give the new version to `package.json`, `manifest.json` and the server's name in `src/index.ts`; the tests check that the three agree. Change it also in the examples in this README.
-2. Push a tag such as `v0.6.0` on that commit. The **Publish to npm** workflow runs the tests and stages the version on npm through trusted publishing. No npm token is stored anywhere.
+2. Push a tag such as `v0.7.0` on that commit. The **Publish to npm** workflow runs the tests and stages the version on npm through trusted publishing. No npm token is stored anywhere.
 3. An owner of the package approves the staged version on npmjs.com, with two-factor authentication. Then it is live.
 4. Publish a GitHub release for the tag. The **Claude Desktop extension** workflow checks the extension on Windows and macOS and attaches it, with its SHA-256, to the release.
 

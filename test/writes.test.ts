@@ -872,3 +872,87 @@ test('a message without a conversation carries files on WhatsApp only', async ()
   await assert.rejects(run(glassix, 'send_message_without_conversation', message), (error: UserError) => error.code === 'sent_twice');
   await run(glassix, 'send_message_without_conversation', { ...message, files: [PHOTO] });
 });
+
+// Glassix answers a message with buttons with the card it stored.
+const storedCard = (request: HttpRequest): Answer => ({ status: 200, body: { status: 'Pending', dateTime: '2026-12-03T10:00:00Z', text: '', payload: (request.body as { templates?: unknown }).templates ? { templates: (request.body as { templates: unknown }).templates, quickReplies: [] } : null } });
+const ORDER = 'https://www.example.com/orders/1001';
+
+test('buttons go to Glassix as one card under the text, after the conversation\'s channel was read', async () => {
+  const { glassix, state } = world(storedCard, { primaryProtocolType: 'WhatsApp' });
+  const here = { conversationId: 7, department: 'Support' };
+
+  const result = await run(glassix, 'send_message', { ...here, text: 'Shall we call you tomorrow?', buttons: [{ title: ' Yes ' }, { title: 'No' }, { title: 'Order page', link: ` ${ORDER} ` }] });
+
+  assert.deepEqual(result, {
+    done: 'Message sent.', conversationId: 7, department: 'Support', status: 'Pending', at: '2026-12-03T10:00:00Z',
+    buttons: ['Yes', 'No', `Order page (link: ${ORDER})`],
+    note: 'On WhatsApp a link button arrives as a line of the text with its link, and on some numbers the reply buttons arrive as numbered options in the text.',
+  });
+  assert.deepEqual(state.requests.map((request) => [request.method, pathOf(request), request.body]), [
+    ['GET', 'tickets/get/7', undefined],
+    ['POST', 'tickets/send/7', { templates: [{ subtitle: 'Shall we call you tomorrow?', buttons: [{ title: 'Yes', type: 'text' }, { title: 'No', type: 'text' }, { title: 'Order page', type: 'web_url', uri: ORDER }] }] }],
+  ]);
+
+  // The same text with other buttons is another message. The same text with the same buttons is a repeat, whatever the case and blanks of the titles.
+  await run(glassix, 'send_message', { ...here, text: 'Shall we call you tomorrow?', buttons: [{ title: 'Yes' }, { title: 'Later' }] });
+  await assert.rejects(run(glassix, 'send_message', { ...here, text: 'Shall we call you tomorrow?', buttons: [{ title: 'yes' }, { title: ' later' }] }), (error: UserError) => error.code === 'sent_twice');
+  // Nor is the text alone the same message as the text with buttons.
+  await run(glassix, 'send_message', { ...here, text: 'Shall we call you tomorrow?' });
+
+  // Web chat takes buttons too, and has no note about how they arrive.
+  const web = world(storedCard, { primaryProtocolType: 'Web' });
+  assert.equal((await run(web.glassix, 'send_message', { ...here, text: 'Pick one', buttons: [{ title: 'A' }] })).note, undefined);
+});
+
+test('buttons that would break a platform limit are refused before anything is sent', async () => {
+  const { glassix, state } = world(storedCard, { primaryProtocolType: 'WhatsApp' });
+  const here = { conversationId: 7, department: 'Support', text: 'Pick one' };
+
+  for (const [args, why] of [
+    [{ buttons: [{ title: 'A' }, { title: 'B' }, { title: 'C' }, { title: 'D' }] }, /3/],
+    [{ buttons: [] }, /1/],
+    [{ buttons: [{ title: 'x'.repeat(21) }] }, /20/],
+    [{ buttons: [{ title: '   ' }] }, /Give a text/],
+    [{ buttons: [{ title: 'Yes\nNo' }] }, /line break/],
+    [{ buttons: [{ title: `Yes${String.fromCodePoint(0x200b)}` }] }, /U\+200B/],
+    [{ buttons: [{ title: 'Yes' }, { title: ' yes' }] }, /same title/],
+    [{ buttons: [{ title: 'Open', link: 'http://www.example.com/a' }] }, /link of a button must start with https/],
+    [{ buttons: [{ title: 'Open', link: 'https://10.0.0.5/a' }] }, /public host name/],
+    [{ buttons: [{ title: 'Open', link: 'https://intranet/a' }] }, /public host name/],
+    [{ buttons: [{ title: 'Open', link: 'https://dana:secret@www.example.com/a' }] }, /user name and password/],
+    [{ buttons: [{ title: 'Open', link: 'www.example.com/a' }] }, /whole link that the button opens/],
+    [{ buttons: [{ title: 'Open', url: ORDER }] }, /url/],
+    [{ buttons: [{ title: 'Yes' }], files: [PDF] }, /two messages/],
+    [{ buttons: [{ title: 'Yes' }], text: undefined }, /Give the text that the buttons go with/],
+    [{ buttons: [{ title: 'Yes' }], text: 'x'.repeat(1025) }, /at most 1024 characters/],
+  ] as const) {
+    await assert.rejects(run(glassix, 'send_message', { ...here, ...args }), why, JSON.stringify(args));
+  }
+
+  assert.equal(state.requests.length, 0);
+  // 1,024 characters is allowed.
+  await run(glassix, 'send_message', { ...here, text: 'x'.repeat(1024), buttons: [{ title: 'Yes' }] });
+});
+
+test('buttons are refused on a channel where Glassix would drop them, and the same message may then go as text', async () => {
+  for (const channel of ['Mail', 'SMS', 'FBmessenger', 'Undefined', undefined]) {
+    const { glassix, state } = world(storedCard, { primaryProtocolType: channel });
+
+    await assert.rejects(run(glassix, 'send_message', { conversationId: 7, department: 'Support', text: 'Pick one', buttons: [{ title: 'Yes' }] }),
+      (error: UserError) => error.code === 'buttons_not_sent' && error.message.includes('so nothing was sent') && error.message.includes(channel && channel !== 'Undefined' ? `is on ${channel},` : 'a channel Glassix did not name'));
+    assert.deepEqual(sent(state.requests), ['GET tickets/get/7']);
+  }
+});
+
+test('buttons that Glassix did not store are said, as files are', async () => {
+  const some = world(() => ({ status: 200, body: { status: 'Pending', payload: { templates: [{ subtitle: 'Pick one', buttons: [{ title: 'Yes', type: 'text' }] }] } } }), { primaryProtocolType: 'Web' });
+  const partly = await run(some.glassix, 'send_message', { conversationId: 7, department: 'Support', text: 'Pick one', buttons: [{ title: 'Yes' }, { title: 'No' }] });
+
+  assert.deepEqual([partly.buttons, partly.note], [['Yes'], 'Glassix stored only 1 of the 2 buttons. Tell the user.']);
+
+  const none = world(() => ({ status: 200, body: { status: 'Pending', payload: null } }), { primaryProtocolType: 'WhatsApp' });
+  const lost = await run(none.glassix, 'send_message', { conversationId: 7, department: 'Support', text: 'Pick one', buttons: [{ title: 'Yes' }] });
+
+  assert.equal(lost.buttons, undefined);
+  assert.match(lost.note, /^Glassix's answer does not show the buttons, so they may not have been sent: .* On WhatsApp a link button/);
+});
