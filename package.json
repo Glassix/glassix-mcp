@@ -1,9 +1,23 @@
 {
-  "name": "@glassix/mcp",
+  "name": "glassix-mcp",
   "version": "0.6.0",
-  "private": true,
   "description": "Glassix MCP connector: read, search and act on Glassix conversations from an AI assistant",
-  "license": "UNLICENSED",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "glassix",
+    "claude"
+  ],
+  "homepage": "https://github.com/Glassix/glassix-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/Glassix/glassix-mcp/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Glassix/glassix-mcp.git"
+  },
+  "license": "Apache-2.0",
+  "author": "Glassix",
   "type": "module",
   "bin": {
     "glassix-mcp": "dist/src/index.js"
@@ -14,9 +28,17 @@
   "engines": {
     "node": ">=22"
   },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "tsc",
-    "test": "tsc && node --test \"dist/test/*.test.js\""
+    "test": "tsc && node --test \"dist/test/*.test.js\"",
+    "prepack": "npm run clean && tsc",
+    "bundle": "npm run clean && tsc && node scripts/bundle.mjs",
+    "smoke": "node scripts/smoke.mjs node dist/src/index.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

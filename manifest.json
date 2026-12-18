@@ -1,0 +1,91 @@
+{
+  "manifest_version": "0.3",
+  "name": "glassix-mcp",
+  "display_name": "Glassix",
+  "version": "0.6.0",
+  "description": "Read, search and act on your Glassix conversations. You sign in through your browser with your normal Glassix login.",
+  "long_description": "The Glassix MCP connector runs on your own computer and works through the Glassix public API, as you: it sees and changes what your Glassix user may, and nothing else. It never takes an API key or a secret: you sign in through your browser, and the sign-in is kept in your computer's keychain. An admin of your workspace must first turn on **Enable the Glassix MCP connector** in the workspace's Security settings. After installing, ask Claude to sign in to Glassix.",
+  "author": {
+    "name": "Glassix"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Glassix/glassix-mcp"
+  },
+  "homepage": "https://github.com/Glassix/glassix-mcp",
+  "documentation": "https://github.com/Glassix/glassix-mcp#readme",
+  "support": "https://github.com/Glassix/glassix-mcp/issues",
+  "license": "Apache-2.0",
+  "privacy_policies": ["https://www.glassix.com/privacy-policy"],
+  "keywords": ["glassix", "conversations", "customer service", "whatsapp", "sms", "inbox"],
+  "server": {
+    "type": "node",
+    "entry_point": "dist/src/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/dist/src/index.js"],
+      "env": {
+        "GLASSIX_WORKSPACE": "${user_config.workspace}",
+        "GLASSIX_BASE_DOMAIN": "${user_config.base_domain}",
+        "GLASSIX_EXPORT_FOLDER": "${user_config.export_folder}"
+      }
+    }
+  },
+  "user_config": {
+    "workspace": {
+      "type": "string",
+      "title": "Workspace name",
+      "description": "The first part of your Glassix address: your-workspace in your-workspace.glassix.com. 4 to 20 letters, digits or hyphens.",
+      "required": true
+    },
+    "base_domain": {
+      "type": "string",
+      "title": "Base domain (advanced)",
+      "description": "Leave it as glassix.com unless Glassix told you to change it. A plain host name, with no https://, port or path.",
+      "required": false,
+      "default": "glassix.com"
+    },
+    "export_folder": {
+      "type": "directory",
+      "title": "Folder for exported conversations",
+      "description": "Optional. A folder where Glassix conversations you export are saved as PDF or HTML files. Leave it empty to keep exporting off. Give it a folder of its own.",
+      "required": false,
+      "default": ""
+    }
+  },
+  "tools": [
+    { "name": "sign_in", "description": "Opens the Glassix approval page in your browser and returns the confirmation code." },
+    { "name": "who_am_i", "description": "Shows the signed-in user, the workspace and the departments." },
+    { "name": "sign_out", "description": "Ends the sign-in at Glassix and removes it from this computer." },
+    { "name": "search_conversations", "description": "Finds conversations by text, phone number, email, owner, state, tags and opening date." },
+    { "name": "my_inbox", "description": "Lists the open conversations that are waiting: yours, the unassigned ones, or all." },
+    { "name": "get_conversation", "description": "Reads one conversation with its messages, notes and events." },
+    { "name": "list_conversations_by_date", "description": "Lists every conversation of a time frame of up to one calendar month." },
+    { "name": "get_contact", "description": "Reads a customer's contact: name, phone numbers, email addresses." },
+    { "name": "list_users", "description": "Lists a department's users with their status, roles and teams." },
+    { "name": "list_tags", "description": "Lists a department's tags." },
+    { "name": "list_canned_replies", "description": "Lists a department's canned replies." },
+    { "name": "list_channels", "description": "Lists the numbers and addresses a department writes from." },
+    { "name": "list_fields", "description": "Lists what a department calls its conversation fields." },
+    { "name": "my_status", "description": "Shows your own status and Do Not Disturb." },
+    { "name": "send_message", "description": "Sends a message to the customer of a conversation. It cannot be taken back." },
+    { "name": "add_note", "description": "Adds an internal note to a conversation. The customer never sees it." },
+    { "name": "create_conversation", "description": "Opens a conversation with one customer on WhatsApp, SMS or email." },
+    { "name": "set_conversation_state", "description": "Closes, reopens, snoozes or sets a conversation as pending." },
+    { "name": "assign_conversation", "description": "Gives a conversation to a user, to you, to the next available agent, or to nobody." },
+    { "name": "add_tags", "description": "Adds tags from the department's list to a conversation." },
+    { "name": "remove_tag", "description": "Removes one tag from a conversation." },
+    { "name": "set_fields", "description": "Changes a conversation's subject and numbered fields." },
+    { "name": "move_conversation", "description": "Moves a conversation to another of your departments in the same company. It gets a new id there, and the old one is closed." },
+    { "name": "set_summary", "description": "Writes a conversation's summary." },
+    { "name": "export_conversation", "description": "Saves a conversation as a PDF or HTML file in the folder you set. Changes nothing in Glassix." },
+    { "name": "set_my_status", "description": "Sets your own status: Online, Offline or a break." },
+    { "name": "send_message_without_conversation", "description": "Sends one SMS or WhatsApp text to one phone number. It cannot be taken back." }
+  ],
+  "compatibility": {
+    "platforms": ["darwin", "win32"],
+    "runtimes": {
+      "node": ">=22.0.0"
+    }
+  }
+}
