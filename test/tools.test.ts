@@ -572,3 +572,13 @@ test('on the last page the count is no more than the pages can hold, and 00 befo
   const short = fake([SALES], () => ({ status: 200, body: { tickets: [{ id: 1, state: 'Open' }], totalCount: 1, hasMore: true } })).glassix;
   assert.equal((await run(short, 'search_conversations', { states: ['Open'] })).notes, undefined);
 });
+
+test('a search by state that Glassix fails on says the way around, and another failed search does not', async () => {
+  const failing = () => fake([SUPPORT], () => ({ status: 500, body: null })).glassix;
+  const around = /^Glassix answered with an error \(HTTP 500\)\. Glassix fails on some searches by state over a long time frame\. If it fails again, give since as a recent time, such as a month back, or search without states and read each conversation's state\. my_inbox lists the conversations that are open now without a search\.$/;
+
+  // The states alone are enough to fail, with or without dates.
+  await assert.rejects(run(failing(), 'search_conversations', { states: ['Open'] }), (error: UserError) => error.code === 'unexpected' && around.test(error.message));
+  await assert.rejects(run(failing(), 'search_conversations', { states: ['Open'], until: '2026-12-16' }), (error: UserError) => around.test(error.message));
+  await assert.rejects(run(failing(), 'search_conversations', { until: '2026-12-16' }), (error: UserError) => error.code === 'unexpected' && /Try again later\.$/.test(error.message) && !/by state/.test(error.message));
+});
