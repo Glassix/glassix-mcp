@@ -16,6 +16,8 @@ export interface Department {
 
 export interface Identity {
   userName: string;
+  // Empty when Glassix did not give it: an older Glassix does not.
+  userId: string;
   departments: Department[];
   expiresInSeconds: number;
 }
@@ -39,6 +41,7 @@ interface TokenAnswer {
   refresh_token: string;
   refresh_token_expires_in: number;
   user_name: string;
+  user_id?: unknown;
   departments: Department[];
   access_token?: unknown;
   expires_in?: unknown;
@@ -52,6 +55,7 @@ const MAX_NAME_LENGTH = 100;
 // A user name is an email address, and is sent back to Glassix as it is, so it is never cut short of one.
 const MAX_USER_NAME_LENGTH = 254;
 const MAX_DEPARTMENTS = 200;
+const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // An access token is replaced this long before it expires, so a request never leaves with one about to end.
 const ACCESS_TOKEN_MARGIN_MS = 5 * 60_000;
 // The user's department list comes with every answer of the token endpoint. It is asked for again when it is older than this.
@@ -70,7 +74,7 @@ export class Session {
   private readonly accessTokens = new Map<string, { token: string; goodUntil: number }>();
   // The sign-in the cached access tokens came from. Another process may sign out, or sign in as someone else, at any time.
   private accessTokensOf: string | null = null;
-  private known: { signIn: string; userName: string; departments: Department[]; at: number } | null = null;
+  private known: { signIn: string; userName: string; userId: string; departments: Department[]; at: number } | null = null;
   private last: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -198,6 +202,13 @@ export class Session {
     return this.known?.userName ?? '';
   }
 
+  // The signed-in user's id, or nothing when Glassix did not give one. It comes with the departments too.
+  async userId(): Promise<string> {
+    await this.departments();
+
+    return this.known?.userId ?? '';
+  }
+
   private async cachedAccessToken(departmentId: string): Promise<string | null> {
     if (this.accessTokens.size === 0) {
       return null;
@@ -257,7 +268,10 @@ export class Session {
       throw new UserError(UNEXPECTED_ANSWER);
     }
 
-    this.known = { signIn: signInOf(refreshToken), ...identityOf(answer), at: this.now() };
+    const signIn = signInOf(refreshToken);
+    const identity = identityOf(answer);
+    // The user of a sign-in does not change. An answer that leaves the id out does not take away the one an earlier answer gave.
+    this.known = { signIn, ...identity, userId: identity.userId || (this.known?.signIn === signIn ? this.known.userId : ''), at: this.now() };
 
     return answer;
   }
@@ -343,6 +357,8 @@ const signInOf = (refreshToken: string): string => refreshToken.slice(0, Math.ma
 function identityOf(answer: TokenAnswer): Identity {
   return {
     userName: plainText(answer.user_name, MAX_USER_NAME_LENGTH),
+    // Anything that is not an id is dropped: the id is shown to the model and sent back to Glassix.
+    userId: typeof answer.user_id === 'string' && USER_ID.test(answer.user_id) ? answer.user_id.toLowerCase() : '',
     departments: answer.departments.slice(0, MAX_DEPARTMENTS).map(({ id, name }) => ({ id: plainText(id, MAX_NAME_LENGTH), name: plainText(name, MAX_NAME_LENGTH) })),
     expiresInSeconds: answer.refresh_token_expires_in,
   };

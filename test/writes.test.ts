@@ -286,9 +286,10 @@ test('a change that the conversation already shows is an answer, not an error', 
   const here = { conversationId: 7, department: 'Support' };
 
   assert.deepEqual(await run(closed.glassix, 'set_conversation_state', { ...here, state: 'Closed' }), { done: 'The conversation was already Closed. Nothing was changed.', ...here });
-  // A snoozed conversation is not "already" snoozed: the time may be another one.
+  // A snoozed conversation is not "already" snoozed: the time may be another one, and Glassix does not move it. The answer says how to move it.
   const snoozed = world(refuse('Ticket #7 state is already Snoozed'), { state: 'Snoozed' });
-  await assert.rejects(run(snoozed.glassix, 'set_conversation_state', { ...here, state: 'Snoozed', snoozeUntil: new Date(Date.now() + 86_400_000).toISOString() }), (error: UserError) => error.code === 'bad_request' && error.message.includes('so nothing was changed'));
+  await assert.rejects(run(snoozed.glassix, 'set_conversation_state', { ...here, state: 'Snoozed', snoozeUntil: new Date(Date.now() + 86_400_000).toISOString() }),
+    (error: UserError) => error.code === 'refused' && error.message === 'Conversation 7 is already snoozed, so nothing was changed. To snooze it until another time, set it to Open first and then snooze it again, if the user wants that.');
 
   const owned = world(refuse('The next owner is already the owner.'));
   assert.equal((await run(owned.glassix, 'assign_conversation', { ...here, assignee: 'me' })).done, 'dana@acme.example was already the owner. Nothing was changed.');
@@ -301,14 +302,39 @@ test('a change that the conversation already shows is an answer, not an error', 
 test('a change to a closed conversation says to open it first, whatever Glassix said', async () => {
   // For the fields of a closed conversation Glassix answers with words about messages.
   const { glassix } = world(() => ({ status: 400, body: { message: 'This ticket state is closed. Open the ticket to send any messages.' } }), { state: 'Closed' });
-  // What Glassix said follows, since it may have had another reason too.
-  const closed = (error: UserError) => error.code === 'closed' && error.message === 'Conversation 7 is closed, so nothing was changed. Set it to Open first with set_conversation_state, if the user wants that. Glassix said: This ticket state is closed. Open the ticket to send any messages.';
+  // Glassix's own words about the closed conversation add nothing, and here they speak of messages, so they are left out.
+  const closed = (error: UserError) => error.code === 'closed' && error.message === 'Conversation 7 is closed, so nothing was changed. Set it to Open first with set_conversation_state, if the user wants that.';
 
   await assert.rejects(run(glassix, 'set_fields', { conversationId: 7, field2: 'x', department: 'Support' }), closed);
   await assert.rejects(run(glassix, 'add_note', { conversationId: 7, text: 'x', department: 'Support' }), closed);
   await assert.rejects(run(glassix, 'set_conversation_state', { conversationId: 7, state: 'Pending', department: 'Support' }), closed);
   // Opening it is the way out, so a refusal of that is passed on as it is.
   await assert.rejects(run(glassix, 'set_conversation_state', { conversationId: 7, state: 'Open', department: 'Support' }), (error: UserError) => error.code === 'bad_request');
+
+  // Another reason from Glassix is still passed on.
+  const other = world(() => ({ status: 400, body: { message: 'The note is too long.' } }), { state: 'Closed' });
+  await assert.rejects(run(other.glassix, 'add_note', { conversationId: 7, text: 'x', department: 'Support' }), (error: UserError) => error.code === 'closed' && error.message.endsWith('if the user wants that. Glassix said: The note is too long.'));
+});
+
+test('a field the department turned off is not written, and can still be cleared', async () => {
+  const fields = { fields: [{ key: 'field1', isEnabled: true }, { key: 'field2', title: 'Order number', isEnabled: true }, { key: 'field5', isEnabled: false }, { key: 'Field10', title: 'Old', isEnabled: false }] };
+  const { glassix, state } = world((request) => (pathOf(request) === 'tickets/fields' ? { status: 200, body: fields } : OK));
+  const here = { conversationId: 7, department: 'Support' };
+
+  await assert.rejects(run(glassix, 'set_fields', { ...here, field2: '48213', field5: 'x', field10: 'y' }),
+    (error: UserError) => error.code === 'field_off' && error.message === 'The department Support has turned off field5, field10, so nothing was changed: its agents would not see what is written there. list_fields shows the fields it uses.');
+  assert.equal(changes(state.requests).length, 0);
+
+  assert.equal((await run(glassix, 'set_fields', { ...here, field2: '48213', field5: '' })).done, 'Fields set.');
+  assert.deepEqual(changes(state.requests).map((request) => request.body), [{ field2: '48213', field5: '' }]);
+  // The list is read once and kept.
+  assert.equal(state.requests.filter((request) => pathOf(request) === 'tickets/fields').length, 1);
+
+  // A Glassix that has no such list yet, or an answer that cannot be read, does not stop a change.
+  for (const answerOf of [() => ({ status: 404, body: null }), () => ({ status: 200, body: 'no list' })]) {
+    const older = world((request) => (pathOf(request) === 'tickets/fields' ? answerOf() : OK));
+    assert.equal((await run(older.glassix, 'set_fields', { ...here, field5: 'x' })).done, 'Fields set.');
+  }
 });
 
 test('the same text does not go to a conversation twice within a minute', async () => {
@@ -317,7 +343,10 @@ test('the same text does not go to a conversation twice within a minute', async 
 
   await run(glassix, 'send_message', hello);
   await assert.rejects(run(glassix, 'send_message', hello), (error: UserError) => error.code === 'sent_twice' && error.message.startsWith('This text was already given for this conversation less than a minute ago'));
+  // The same words in another letter case, or with other blanks around and between them, are the same text.
+  await assert.rejects(run(glassix, 'send_message', { ...hello, text: ' hello  ' }), (error: UserError) => error.code === 'sent_twice');
   await run(glassix, 'send_message', { ...hello, text: 'Hello again' });
+  await assert.rejects(run(glassix, 'send_message', { ...hello, text: 'HELLO\n again' }), (error: UserError) => error.code === 'sent_twice');
   assert.equal(changes(state.requests).length, 2);
 
   state.clock += 61_000;
@@ -498,6 +527,36 @@ test('a message that Glassix took with a problem is not reported as accepted', a
   await assert.rejects(run(glassix, 'send_message_without_conversation', { channel: 'SMS', from: 'Acme', to: '15555550123', text: 'Hello' }), (error: UserError) => error.message.endsWith('Glassix said: Invalid number'));
 });
 
+test('a refused sender that the department does not list is named as the likely reason, and a provider\'s reason is given in words', async () => {
+  const channels = { channels: [{ protocolType: 'SMS', identifier: '15555550100' }, { protocolType: 'sms', identifier: 'Acme' }, { protocolType: 'WhatsApp', identifier: '15555550200' }] };
+  let refusal: unknown = { message: 'Non-ticket messages are not enabled in this channel, please contact support in order to enable them.' };
+  let list: Answer = { status: 200, body: channels };
+  const { glassix } = fake([SALES], (request) => (pathOf(request) === 'protocols/identifiers' ? list : { status: 400, body: refusal }));
+  const message = { channel: 'SMS', to: '15555550123', text: 'Hello' };
+
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: '15555550999' }),
+    (error: UserError) => error.code === 'bad_request' && error.message.endsWith('in order to enable them. Note: 15555550999 is not among the SMS channels that list_channels shows for Sales, which is the likely reason.'));
+  // A WhatsApp number is not an SMS sender.
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: '15555550200' }), /is not among the SMS channels/);
+  // A listed sender is not blamed, in any letter case and with a leading +.
+  for (const from of ['+15555550100', 'ACME']) {
+    await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from }), (error: UserError) => error.message.endsWith('in order to enable them.'));
+  }
+
+  // What a provider answered as a record is given by its words only.
+  refusal = { message: 'The message was not sent', serviceProviderError: '{"statusMessage":"Error","data":[{"code":83,"details":"Low client balance."}]}' };
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: 'Acme' }), (error: UserError) => error.message === 'Glassix did not accept the request, so nothing was changed. Glassix said: The message was not sent (Low client balance)');
+  refusal = { message: 'The message was not sent', serviceProviderError: '{"title":"Unauthorised","detail":"Invalid Token","instance":"0f8fad5b-d9cb-469f-a165-70867728950e"}' };
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: 'Acme' }), (error: UserError) => error.message.endsWith('(Unauthorised: Invalid Token)'));
+  refusal = { message: 'The message was not sent', serviceProviderError: 'Number blocked' };
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: 'Acme' }), (error: UserError) => error.message.endsWith('(Number blocked)'));
+
+  // When the department's list cannot be read, nothing is said about the sender.
+  list = { status: 404, body: null };
+  const older = fake([SALES], (request) => (pathOf(request) === 'protocols/identifiers' ? list : { status: 400, body: { message: 'Refused.' } }));
+  await assert.rejects(run(older.glassix, 'send_message_without_conversation', { ...message, from: '15555550999' }), (error: UserError) => error.message.endsWith('Glassix said: Refused.'));
+});
+
 test('the sender is a number or a short sender name, and nothing else', async () => {
   const { glassix, state } = fake([SALES], () => ({ status: 200, body: { status: 'Sent' } }));
   const message = { channel: 'SMS', to: '15555550123', text: 'Hello' };
@@ -562,7 +621,7 @@ test('a text that goes into Glassix carries no character that hides or turns tex
   // Line breaks belong in a message, and the joiners and direction marks that some scripts need are let through.
   await run(glassix, 'send_message', { ...here, text: `Line one\nLine tw${String.fromCodePoint(0x200d)}o ${String.fromCodePoint(0x200f)}` });
   await run(glassix, 'set_fields', { ...here, field4: 'One\nTwo' });
-  assert.equal(state.requests.length, 2);
+  assert.equal(changes(state.requests).length, 2);
 });
 
 test('only so many messages go to people in a minute', async () => {

@@ -159,7 +159,7 @@ function signInWith(options: { baseDomain?: string; refuse?: UserError; approve?
         throw options.refuse;
       }
 
-      return { userName: 'dana@acme.example', departments: [], expiresInSeconds: 600 };
+      return { userName: 'dana@acme.example', userId: '', departments: [], expiresInSeconds: 600 };
     },
   };
   // Stands in for the browser and the consent page: it comes back to the callback address the way the platform does.
