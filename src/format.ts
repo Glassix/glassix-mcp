@@ -394,7 +394,7 @@ export function channelOf(source: unknown): Json {
   });
 }
 
-const FIELD_KEY = /^field(?:[1-9]|10)$/;
+const FIELD_KEY = /^field(?:[1-9]|10)$/i;
 
 // One of a department's numbered fields, named as set_fields takes it. Anything that is not one of the ten is left out.
 export function fieldOf(field: unknown): Json {
@@ -403,7 +403,9 @@ export function fieldOf(field: unknown): Json {
     return {};
   }
 
-  return compact({ field: key === 'field1' ? 'subject' : key, title: label(title), turnedOff: isEnabled === false ? true : undefined, required: isRequired === true ? true : undefined });
+  const name = key.toLowerCase();
+
+  return compact({ field: name === 'field1' ? 'subject' : name, title: label(title), turnedOff: isEnabled === false ? true : undefined, required: isRequired === true ? true : undefined });
 }
 
 export function statusOf(status: unknown): Json {

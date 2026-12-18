@@ -268,7 +268,10 @@ export class Session {
       throw new UserError(UNEXPECTED_ANSWER);
     }
 
-    this.known = { signIn: signInOf(refreshToken), ...identityOf(answer), at: this.now() };
+    const signIn = signInOf(refreshToken);
+    const identity = identityOf(answer);
+    // The user of a sign-in does not change. An answer that leaves the id out does not take away the one an earlier answer gave.
+    this.known = { signIn, ...identity, userId: identity.userId || (this.known?.signIn === signIn ? this.known.userId : ''), at: this.now() };
 
     return answer;
   }

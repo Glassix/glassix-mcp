@@ -310,7 +310,7 @@ test('"me" as an owner is searched by the signed-in user\'s id, once, beside oth
   const other = '7a10856d-6d27-4a2a-a8e9-641d26566dab';
   const { glassix, state } = fake([SALES], () => ({ status: 200, body: { tickets: [], totalCount: 0, hasMore: false } }));
 
-  await run(glassix, 'search_conversations', { ownerIds: ['me', other, ' ME '], states: ['Closed'] });
+  await run(glassix, 'search_conversations', { ownerIds: ['me', other, ' ME ', DANA_ID.toUpperCase()], states: ['Closed'] });
   assert.deepEqual((state.requests[0]!.body as any).ownerIds, [DANA_ID, other]);
 
   // An older Glassix gives no user id: nothing is sent, and the answer says what to give instead.
@@ -369,9 +369,35 @@ test('a workspace whose Glassix has no such list yet says so, and what to do ins
 
   await assert.rejects(run(glassix, 'list_channels', { department: 'Sales' }), (error: UserError) => error.code === 'not_available' && error.message === 'This Glassix workspace cannot list its channels yet. Ask the user for the number or address to send from.');
   await assert.rejects(run(glassix, 'list_fields', { department: 'Sales' }), (error: UserError) => error.code === 'not_available' && /what each numbered field holds/.test(error.message));
-  // Another failure is passed on as it is.
+  // The department that answered is still listed, and the other one is named in a note.
+  assert.deepEqual(await run(glassix, 'list_fields'), { department: 'Support', notes: ['Sales could not be read: This Glassix workspace cannot list the names of its fields yet. Ask the user what each numbered field holds.'], fields: [] });
+
+  // Another failure is passed on as it is, and so is a "not found" that Glassix gave a reason for.
   const refused = fake([SALES], () => ({ status: 429, body: null }));
   await assert.rejects(run(refused.glassix, 'list_channels'), (error: UserError) => error.code === 'rate_limited');
+  const explained = fake([SALES], () => ({ status: 404, body: { message: 'The department was removed.' } }));
+  await assert.rejects(run(explained.glassix, 'list_channels'), (error: UserError) => error.code === 'not_found' && /Glassix said: The department was removed\./.test(error.message));
+});
+
+test('an answer without the list is not read as a department that has none', async () => {
+  for (const body of [null, {}, { channels: 'none', fields: {} }, []]) {
+    const { glassix } = fake([SALES], () => ({ status: 200, body }));
+
+    await assert.rejects(run(glassix, 'list_channels'), /does not understand/, JSON.stringify(body));
+    await assert.rejects(run(glassix, 'list_fields'), /does not understand/, JSON.stringify(body));
+  }
+});
+
+test('a channel is narrowed and a field is named in any letter case, and a long name is cut', async () => {
+  const { glassix } = fake([SALES], () => ({
+    status: 200,
+    body: { channels: [{ protocolType: 'whatsapp', identifier: '15555550100', name: 'n'.repeat(500) }], fields: [{ key: 'Field2', title: 't'.repeat(500) }] },
+  }));
+
+  const [channel] = (await run(glassix, 'list_channels', { channel: 'WhatsApp' })).channels;
+  assert.deepEqual([channel.channel, channel.name.length], ['whatsapp', 200]);
+  const [field] = (await run(glassix, 'list_fields')).fields;
+  assert.deepEqual([field.field, field.title.length], ['field2', 200]);
 });
 
 test('my status is shown for each department', async () => {

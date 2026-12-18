@@ -369,6 +369,30 @@ test('the user id comes with the sign-in when Glassix gives one, and anything th
   assert.equal(await session.userId(), '');
 });
 
+test('an answer that leaves the user id out keeps the one the sign-in already gave, and another sign-in starts without one', async () => {
+  const { glassix, session } = await signedIn();
+  const post = glassix.post;
+  let isGiven = true;
+  const sometimes: Post = async (path, body, family) => {
+    const answer = await post(path, body, family);
+    if (isGiven && answer.status === 200 && answer.body) {
+      Object.assign(answer.body as object, { user_id: '9f3c2a10-5b7e-4c1d-8a2f-0d6e4b9c7a11' });
+    }
+
+    return answer;
+  };
+  const other = new Session(sometimes, (session as unknown as { store: Store }).store, (session as unknown as { lockFile: string }).lockFile);
+
+  assert.equal(await other.userId(), '9f3c2a10-5b7e-4c1d-8a2f-0d6e4b9c7a11');
+  isGiven = false;
+  // The answer that carries an access token says nothing of the user id.
+  await other.accessToken(DEPARTMENTS[0]!.id);
+  assert.equal(await other.userId(), '9f3c2a10-5b7e-4c1d-8a2f-0d6e4b9c7a11');
+
+  await other.exchange('another-code', 'the-verifier', 'http://127.0.0.1:49152/callback', 4);
+  assert.equal(await other.userId(), '');
+});
+
 test('a lock is released only by the process that holds it', async () => {
   const { glassix, store, lockFile, session } = await signedIn();
   const post = glassix.post;
