@@ -1,5 +1,5 @@
 {
-  "name": "@glassix/mcp",
+  "name": "glassix-mcp",
   "version": "0.6.0",
   "description": "Glassix MCP connector: read, search and act on Glassix conversations from an AI assistant",
   "keywords": [

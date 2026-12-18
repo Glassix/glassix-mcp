@@ -1,4 +1,4 @@
-# Publishes @glassix/mcp to npm through trusted publishing (OIDC): no npm token is stored anywhere.
+# Publishes glassix-mcp to npm through trusted publishing (OIDC): no npm token is stored anywhere.
 #
 # It runs only when someone means it to:
 # - a pushed version tag such as v0.5.0 stages the version on npm. It goes live only when an owner of the package
@@ -67,4 +67,4 @@ jobs:
       - run: npm install --global npm@11.21.3
       - run: npm ci --ignore-scripts
       # prepack builds the package afresh. Access and provenance come from publishConfig in package.json.
-      - run: npm stage publish --access public
+      - run: npm stage publish

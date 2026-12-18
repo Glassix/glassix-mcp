@@ -24,7 +24,7 @@ The extension holds everything it needs, and Claude Desktop runs it with its own
 
 ## Install it from npm
 
-The package is [`@glassix/mcp`](https://www.npmjs.com/package/@glassix/mcp). Each version is published from this repository by a GitHub workflow, and npm shows its provenance: the commit and the workflow run that built it.
+The package is [`glassix-mcp`](https://www.npmjs.com/package/glassix-mcp). Each version is published from this repository by a GitHub workflow, and npm shows its provenance: the commit and the workflow run that built it.
 
 ### Claude Desktop
 
@@ -35,19 +35,19 @@ Open Settings, Developer, Edit Config, and add the server to `claude_desktop_con
   "mcpServers": {
     "glassix": {
       "command": "npx",
-      "args": ["-y", "@glassix/mcp@0.6.0"],
+      "args": ["-y", "glassix-mcp@0.6.0"],
       "env": { "GLASSIX_WORKSPACE": "your-workspace" }
     }
   }
 }
 ```
 
-Restart Claude Desktop. If it cannot start `npx` on Windows, use `"command": "cmd"` and `"args": ["/c", "npx", "-y", "@glassix/mcp@0.6.0"]`.
+Restart Claude Desktop. If it cannot start `npx` on Windows, use `"command": "cmd"` and `"args": ["/c", "npx", "-y", "glassix-mcp@0.6.0"]`.
 
 ### Claude Code
 
 ```
-claude mcp add glassix --env GLASSIX_WORKSPACE=your-workspace -- npx -y @glassix/mcp@0.6.0
+claude mcp add glassix --env GLASSIX_WORKSPACE=your-workspace -- npx -y glassix-mcp@0.6.0
 ```
 
 This adds it for the project you are in. Add `--scope user` to have it in every project.
@@ -223,7 +223,7 @@ No token is ever written to a file or a log, and no tool returns one.
 ## Updating
 
 - **Extension**: download the new `.mcpb` from the [latest release](https://github.com/Glassix/glassix-mcp/releases/latest) and open it with Claude Desktop, as when you installed it.
-- **npm**: change the version in your configuration, such as `@glassix/mcp@0.6.0` to the new one, and restart the app. The [releases](https://github.com/Glassix/glassix-mcp/releases) list the versions and what changed.
+- **npm**: change the version in your configuration, such as `glassix-mcp@0.6.0`, to the new one, and restart the app. The [releases](https://github.com/Glassix/glassix-mcp/releases) list the versions and what changed.
 - **From this repository**:
 
   ```
