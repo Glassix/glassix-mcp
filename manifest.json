@@ -65,6 +65,7 @@
     { "name": "list_users", "description": "Lists a department's users with their status, roles and teams." },
     { "name": "list_tags", "description": "Lists a department's tags." },
     { "name": "list_canned_replies", "description": "Lists a department's canned replies." },
+    { "name": "list_whatsapp_templates", "description": "Lists the WhatsApp templates of a business account, with their text and what keeps one from being sent." },
     { "name": "list_channels", "description": "Lists the numbers and addresses a department writes from." },
     { "name": "list_fields", "description": "Lists what a department calls its conversation fields." },
     { "name": "my_status", "description": "Shows your own status and Do Not Disturb." },

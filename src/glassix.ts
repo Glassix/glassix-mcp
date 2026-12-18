@@ -257,8 +257,8 @@ export class Glassix {
 
   // A list that is kept for a while after it was read.
   // "isFresh" reads it anew, for when what was kept turned out to lack something.
-  listed(department: Department, path: string, maxAgeMs: number, isFresh = false): Promise<unknown> {
-    const key = `${department.id} ${path}`;
+  listed(department: Department, path: string, maxAgeMs: number, isFresh = false, query?: Record<string, string>): Promise<unknown> {
+    const key = `${department.id} ${path}${query ? `?${new URLSearchParams(query)}` : ''}`;
     const kept = this.lists.get(key);
     if (!isFresh && kept && kept.until > this.now()) {
       return kept.value;
@@ -270,7 +270,7 @@ export class Glassix {
       }
     }
 
-    const value = this.call(department, { method: 'GET', path });
+    const value = this.call(department, { method: 'GET', path, ...(query ? { query } : {}) });
     this.lists.set(key, { value, until: this.now() + maxAgeMs });
     // A failed read is not kept. A newer entry under the same key is left alone.
     value.catch(() => this.lists.get(key)?.value === value && this.lists.delete(key));

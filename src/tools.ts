@@ -4,6 +4,7 @@ import { UserError } from './config.js';
 import { UNEXPECTED_ANSWER } from './http.js';
 import { answer, cannedReplyOf, CHANNEL_KINDS, channelOf, contactOf, conversationOf, fieldOf, fullConversationOf, type Json, pageAnswer, statusOf, tagOf, userOf } from './format.js';
 import { type Glassix, MAX_CONVERSATION_BYTES, type Place } from './glassix.js';
+import { ACCOUNT, shownTemplate, templatesIn } from './templates.js';
 
 export interface ReadTool {
   name: string;
@@ -423,6 +424,35 @@ export const READ_TOOLS: ReadTool[] = [
     async run(glassix, { search, department: wanted }) {
       const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => expected(glassix.listed(from, 'cannedreplies/getall', CANNED_REPLIES_MAX_AGE_MS), Array.isArray));
       return answer(only(answers), 'cannedReplies', holding(rowsOf(answers, cannedReplyOf), search, ['title', 'category', 'text']), notes);
+    },
+  }),
+
+  define({
+    name: 'list_whatsapp_templates',
+    title: 'List WhatsApp templates',
+    description:
+      'List the message templates of a WhatsApp business account: texts that Meta approved, the only messages that reach a WhatsApp customer who has not written in the last 24 hours. Each has a name, a language and a text in which {{1}}, {{2}} mark where values go; parameters says how many. '
+      + 'send_message and send_message_without_conversation send one by its name and language with the values: the message that goes out is the text with each {{n}} replaced by the n-th value exactly as given, and nothing else. Show the user that text before sending. Its header, footer and buttons go with it. '
+      + 'cannotSend says why the connector cannot send a template. Only approved templates are listed unless includeNotApproved is true.' + BY_OTHERS,
+    input: {
+      whatsappBusinessAccountId: z.string().max(20).regex(ACCOUNT, 'Give the id of the WhatsApp business account: digits only.').describe('The id of the WhatsApp business account whose templates to list: a number. Glassix does not show it to the connector, so ask the user for it: it is in the WhatsApp settings of Glassix and in Meta Business Manager. Only an account of the company\'s WhatsApp numbers on Meta\'s Cloud API or Vonage has a list here.'),
+      search: z.string().max(100).optional().describe('Return only the templates whose name or text holds this, in any letter case.'),
+      language: z.string().max(20).optional().describe('Return only the templates in this language, such as en_US or he.'),
+      includeNotApproved: z.boolean().optional().describe('List the templates that are not approved too, with their status. They cannot be sent. Default: false.'),
+      department: z.string().max(150).optional().describe('The department to ask through, by name or id. Needed when the user is in more than one department. Any department of the company sees the same account.'),
+    },
+    async run(glassix, { whatsappBusinessAccountId: account, search, language, includeNotApproved = false, department: wanted }) {
+      const department = await glassix.one(wanted);
+      const all = await templatesIn(glassix, department, account);
+      const sought = search?.trim().toLowerCase();
+      const rows = all
+        .filter((template) => includeNotApproved || template.status === 'APPROVED')
+        .filter((template) => !language?.trim() || template.language.toLowerCase() === language.trim().toLowerCase())
+        .filter((template) => !sought || template.name.toLowerCase().includes(sought) || template.body.toLowerCase().includes(sought))
+        .map((template) => shownTemplate(template, includeNotApproved));
+      const hidden = includeNotApproved ? 0 : all.filter((template) => template.status !== 'APPROVED').length;
+
+      return answer({ department: department.label, whatsappBusinessAccountId: account }, 'templates', rows, hidden > 0 && rows.length === 0 ? [`The account has ${hidden} templates that are not approved. includeNotApproved lists them.`] : []);
     },
   }),
 

@@ -32,7 +32,7 @@ const queryOf = (request: HttpRequest) => Object.fromEntries(new URLSearchParams
 
 test('every read tool is marked by name, title and description, and its input is a set of checked fields', () => {
   assert.deepEqual(READ_TOOLS.map((tool) => tool.name), [
-    'search_conversations', 'my_inbox', 'get_conversation', 'list_conversations_by_date', 'get_contact', 'list_users', 'list_tags', 'list_canned_replies', 'list_channels', 'list_fields', 'my_status',
+    'search_conversations', 'my_inbox', 'get_conversation', 'list_conversations_by_date', 'get_contact', 'list_users', 'list_tags', 'list_canned_replies', 'list_whatsapp_templates', 'list_channels', 'list_fields', 'my_status',
   ]);
   for (const tool of READ_TOOLS) {
     assert.ok(tool.title && tool.description.length > 40, tool.name);
@@ -487,6 +487,10 @@ test('no answer of any tool holds an access token, and what customers wrote arri
       return { status: 200, body: { id: CONTACT, name: injected } };
     }
 
+    if (path === 'whatsapp/templates/getall') {
+      return { status: 200, body: [{ name: injected, language: injected, status: 'APPROVED', category: injected, components: [{ type: 'HEADER', format: 'TEXT', text: injected }, { type: 'BODY', text: injected }, { type: 'FOOTER', text: injected }, { type: 'BUTTONS', buttons: [{ type: 'QUICK_REPLY', text: injected }, { type: 'URL', text: injected, url: `https://www.example.com/a?token=${injected}` }] }] }] };
+    }
+
     if (path === 'protocols/identifiers' || path === 'tickets/fields') {
       return { status: 200, body: { channels: [{ protocolType: 'WhatsApp', identifier: injected, name: injected }], fields: [{ key: 'field2', title: injected }] } };
     }
@@ -496,7 +500,7 @@ test('no answer of any tool holds an access token, and what customers wrote arri
 
   const answers: string[] = [];
   for (const tool of READ_TOOLS) {
-    const args = tool.name === 'get_conversation' ? { conversationId: 1 } : tool.name === 'get_contact' ? { contactId: CONTACT } : tool.name === 'list_conversations_by_date' ? { since: '2020-01-01', until: '2020-01-31' } : {};
+    const args = tool.name === 'list_whatsapp_templates' ? { whatsappBusinessAccountId: '1234567890' } : tool.name === 'get_conversation' ? { conversationId: 1 } : tool.name === 'get_contact' ? { contactId: CONTACT } : tool.name === 'list_conversations_by_date' ? { since: '2020-01-01', until: '2020-01-31' } : {};
     answers.push(await tool.run(glassix, z.object(tool.input).strict().parse(args)));
   }
 

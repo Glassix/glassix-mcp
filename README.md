@@ -114,6 +114,7 @@ A sign-in lasts 7 days (12 hours for Glassix support staff). It also ends when y
 | List users (`list_users`) | Lists a department's users with their status, roles and teams, or the ones that hold a text. |
 | List tags (`list_tags`) | Lists a department's tags. |
 | List canned replies (`list_canned_replies`) | Lists a department's canned replies, or the ones that hold a text. |
+| List WhatsApp templates (`list_whatsapp_templates`) | Lists the approved message templates of a WhatsApp business account, with their text, parameters, header, footer and buttons, and says which ones the connector cannot send. |
 | List channels (`list_channels`) | Lists the numbers and addresses a department writes from on WhatsApp, SMS, email and Apple Messages, and whether the department allows a message on each without a conversation. A number that a company shares between its departments is not listed. |
 | List fields (`list_fields`) | Lists what a department calls its ten conversation fields, in your language, and which are turned off or required. It does not show whether a department wants tags or a summary before closing. |
 | My status (`my_status`) | Shows your own status and Do Not Disturb, in one department or in each. |
@@ -122,7 +123,7 @@ These tools change something in Glassix:
 
 | Tool | What it does |
 |---|---|
-| Send message (`send_message`) | Sends a message to the customer of a conversation, on the conversation's channel: a text, files given as links, or both. On WhatsApp and web chat, a text can carry up to 3 buttons. |
+| Send message (`send_message`) | Sends a message to the customer of a conversation, on the conversation's channel: a text, files given as links, or both. On WhatsApp and web chat, a text can carry up to 3 buttons. On WhatsApp it can be an approved template. |
 | Add note (`add_note`) | Adds an internal note to a conversation. The customer never sees it. |
 | Create conversation (`create_conversation`) | Opens a conversation with one customer on WhatsApp, SMS or email. Nothing is sent to the customer unless the greeting is asked for. The department needs a number or address of its own on that channel; which one the conversation writes from cannot be chosen. |
 | Set conversation state (`set_conversation_state`) | Closes, reopens, snoozes or sets as pending. |
@@ -132,7 +133,7 @@ These tools change something in Glassix:
 | Set fields (`set_fields`) | Changes the subject and the numbered fields. A field the department turned off is not written. |
 | Set summary (`set_summary`) | Writes the conversation's summary. |
 | Set my status (`set_my_status`) | Sets your own status: Online, Offline or a break. |
-| Send message without a conversation (`send_message_without_conversation`) | Sends one SMS or WhatsApp text to one phone number, from a number or SMS sender name of the department that "list channels" shows. On WhatsApp it can carry files given as links. |
+| Send message without a conversation (`send_message_without_conversation`) | Sends one SMS or WhatsApp text to one phone number, from a number or SMS sender name of the department that "list channels" shows. On WhatsApp it can carry files given as links, or be an approved template. |
 | Move conversation (`move_conversation`) | Moves a conversation to another of your departments, in the same company. Glassix makes a new conversation there, with a new id, and closes the old one. |
 
 This tool changes nothing in Glassix, and writes a file on your computer:
@@ -161,8 +162,10 @@ Every tool works through the documented [Glassix public API](https://docs.glassi
 - Setting your status with no department sets it in every department you are in, up to 20. Do Not Disturb stays as it was unless you say otherwise.
 - A file is sent as an https link, at most 5 in a message. Glassix downloads the file and attaches it. The server opens no link and reads no file from your computer: it passes the link to Glassix inside the request, and to no other place. A link must be on a public host name and need no sign-in; a link with a user name, a port, an address made of numbers or a name inside a network is refused. Glassix sends the message without a file that it could not download, that is too large, or whose kind the department does not allow, and reports no error, so the tool counts what was attached and says when a file is missing.
 - A message can carry up to 3 buttons under its text: reply buttons, whose title becomes the customer's answer, and buttons that open an https link. A title has up to 20 characters and the text up to 1,024, as WhatsApp allows; two buttons with the same title, or buttons and files in one message, are refused. Buttons go only to a conversation on WhatsApp or web chat: on the other channels Glassix sends the text and drops the buttons without an error, so the tool refuses them there. On WhatsApp a link button arrives as a line of the text, and on some WhatsApp numbers the reply buttons arrive as numbered options. A button's link gets the same checks as a file's link. "Get conversation" shows a message's buttons as lines of text: a link without the part after a `?`.
+- A WhatsApp customer who has not written in the last 24 hours can only get an approved WhatsApp template. "List WhatsApp templates" shows a business account's templates, with `{{1}}`, `{{2}}` where values go, and the two send tools send one by its name and language with the values. The public API has no field for a template: Glassix recognizes a template by its text. So the connector builds the text from the approved template, replacing each `{{n}}` with the n-th value as given and changing nothing else, and the answer gives the text that went out. The assistant can show you that text before it is sent. A value is one line. A template that is not approved, has named parameters, a header with a parameter, a location, picture, video or document header, or a link button with a parameter is refused, and so are values that do not fit it.
+- Glassix does not show which WhatsApp business account a number belongs to, so you give the account's id, from the WhatsApp settings of Glassix or Meta Business Manager. Only the accounts of numbers on Meta's Cloud API or Vonage have a list. Without a conversation, the template must belong to the account of the number it is sent from: otherwise Glassix sends its text as a plain message, which WhatsApp refuses outside the 24 hours, and the tool cannot see that.
 - Moving a conversation to another department makes a new conversation there, with a new id, and closes the old one, which stays in its department. The messages, notes, files, customers, tags, numbered fields and summary are copied. The new conversation goes to an agent who is available in the new department, not to its owner, or waits there in the queue with no owner; a department that does not queue makes Glassix refuse the move when nobody is available. The new department may send the customer its greeting, so a move counts as a message to a person. Tags and fields are copied as they are, though the new department may not list those tags or may use a field's number for something else: the answer says so, and names the old and the new conversation. A conversation is moved only to a department you are in, and only between departments of one company. A closed conversation cannot be moved. Moving a conversation to the department it is in is answered as already so.
-- A file on your computer and message templates cannot be sent, and a conversation cannot be deleted.
+- A file on your computer cannot be sent, and a conversation cannot be deleted.
 
 ### Export
 
@@ -197,7 +200,7 @@ The tools return short answers, not everything Glassix holds:
 
 ### Limits
 
-Glassix limits how many requests a user can send to each kind of request per minute, in each department. The limits depend on your workspace's plan and are listed in the [rate limits guide](https://docs.glassix.com/docs/rate-limits). When one is reached the tool says so, and it works again in the next minute. Users, tags, canned replies, channels and field names are kept in the server's memory for a while (1 to 10 minutes), because their limits are low.
+Glassix limits how many requests a user can send to each kind of request per minute, in each department. The limits depend on your workspace's plan and are listed in the [rate limits guide](https://docs.glassix.com/docs/rate-limits). When one is reached the tool says so, and it works again in the next minute. Users, tags, canned replies, channels, field names and WhatsApp templates are kept in the server's memory for a while (1 to 10 minutes), because their limits are low.
 
 ## What is stored, and where
 
@@ -206,7 +209,7 @@ Glassix limits how many requests a user can send to each kind of request per min
 | The sign-in (a refresh token) and the kind of network address it was made over (IPv4 or IPv6) | The operating system's keychain: Windows Credential Manager, macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). One entry per workspace address, under the service name `glassix-mcp`. On Linux without a Secret Service it goes to the kernel keyring, which is emptied when you log out. | Until you sign out, or until the server next uses it and Glassix answers that it has ended |
 | Access tokens for the Glassix API | The server's memory only | Up to 3 hours, or until the server stops |
 | A conversation you export, as a PDF or HTML file | The folder that `GLASSIX_EXPORT_FOLDER` names, on disk | Until you delete it |
-| Lists of users, tags, canned replies, channels and field names, the department each conversation was seen in, and for the last hour the time of each message sent to a person with a fingerprint of its text (not the text) | The server's memory only | 1 to 10 minutes for the lists, one hour for the sent messages, until the server stops for the departments. The lists and the departments are dropped when another sign-in is saved. |
+| Lists of users, tags, canned replies, channels, field names and WhatsApp templates, the department each conversation was seen in, and for the last hour the time of each message sent to a person with a fingerprint of its text (not the text) | The server's memory only | 1 to 10 minutes for the lists, one hour for the sent messages, until the server stops for the departments. The lists and the departments are dropped when another sign-in is saved. |
 | A lock file, `.glassix-mcp/<workspace address>.lock` in your home folder | Disk. It holds a random id and nothing else. | While a request to the Glassix sign-in service is running. If the server is killed in that moment the file stays until the next request. The folder itself stays. |
 
 No token is ever written to a file or a log, and no tool returns one.
