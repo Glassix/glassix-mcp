@@ -41,7 +41,7 @@ test('every write tool says that it changes something, and which ones only add',
   ]);
   for (const tool of WRITE_TOOLS) {
     assert.ok(tool.title && tool.description.includes('only when the user asked'), tool.name);
-    // No tool takes an address, a workspace or a host.
+    // No tool takes an address, a workspace or a host for the connector's own requests. The link of a file is data inside a request to Glassix.
     assert.deepEqual(Object.keys(tool.input).filter((field) => /url|host|workspace|domain|path|address/i.test(field)), [], tool.name);
   }
 
@@ -342,7 +342,7 @@ test('the same text does not go to a conversation twice within a minute', async 
   const hello = { conversationId: 7, text: 'Hello', department: 'Support' };
 
   await run(glassix, 'send_message', hello);
-  await assert.rejects(run(glassix, 'send_message', hello), (error: UserError) => error.code === 'sent_twice' && error.message.startsWith('This text was already given for this conversation less than a minute ago'));
+  await assert.rejects(run(glassix, 'send_message', hello), (error: UserError) => error.code === 'sent_twice' && error.message.startsWith('This message was already given for this conversation less than a minute ago'));
   // The same words in another letter case, or with other blanks around and between them, are the same text.
   await assert.rejects(run(glassix, 'send_message', { ...hello, text: ' hello  ' }), (error: UserError) => error.code === 'sent_twice');
   await run(glassix, 'send_message', { ...hello, text: 'Hello again' });
@@ -777,4 +777,98 @@ test('a field is not written when the department\'s fields could not be read for
   fields = { status: 403, body: null };
   await run(glassix, 'set_fields', { conversationId: 7, field5: 'y' });
   assert.equal(puts(), 3);
+});
+
+const PDF = 'https://files.example.com/price-list.pdf';
+const PHOTO = 'https://files.example.com/photos/shop%20front.jpg?size=large';
+
+test('files go to Glassix as links inside the one request, with or without a text, and the answer names what was attached', async () => {
+  const { glassix, state } = world((request) => ({ status: 200, body: {
+    status: 'Pending',
+    dateTime: '2026-12-03T10:00:00Z',
+    attachments: ((request.body as { files: string[] }).files).map((file, index) => ({ type: index === 0 ? 'Document' : 'Image', originalFileName: decodeURIComponent(new URL(file).pathname.split('/').pop()!), fileIdentifier: `stored-${index}`, uri: `https://storage.example.com/secret-${index}` })),
+  } }));
+  const here = { conversationId: 7, department: 'Support' };
+
+  const both = await run(glassix, 'send_message', { ...here, text: 'The price list.', files: [` ${PDF} `, PHOTO, PDF] });
+
+  assert.deepEqual(both, { done: 'Message sent.', conversationId: 7, department: 'Support', status: 'Pending', at: '2026-12-03T10:00:00Z', attachments: ['price-list.pdf, Document', 'shop front.jpg, Image'] });
+  assert.ok(!JSON.stringify(both).includes('storage.example.com'));
+
+  const alone = await run(glassix, 'send_message', { ...here, files: [PDF] });
+
+  assert.deepEqual(alone.attachments, ['price-list.pdf, Document']);
+  assert.deepEqual(changes(state.requests).map((request) => [pathOf(request), request.body]), [
+    ['tickets/send/7', { text: 'The price list.', files: [PDF, PHOTO] }],
+    ['tickets/send/7', { files: [PDF] }],
+  ]);
+  // Every request went to Glassix: the connector opened no link.
+  assert.ok(state.requests.every((request) => request.path.startsWith('/api/v1.2/')));
+
+  // The same files with the same text are a repeat, other files are not.
+  await assert.rejects(run(glassix, 'send_message', { ...here, files: [PDF] }), (error: UserError) => error.code === 'sent_twice');
+  await run(glassix, 'send_message', { ...here, files: [PHOTO] });
+  await assert.rejects(run(glassix, 'send_message', here), /Give a text, files, or both/);
+  await assert.rejects(run(glassix, 'send_message', { ...here, files: [] }), /Give a text, files, or both/);
+});
+
+test('a file that Glassix left out is said, since Glassix sends the message without it', async () => {
+  const { glassix } = world(() => ({ status: 200, body: { status: 'Pending', attachments: [{ type: 'Document', originalFileName: 'price-list.pdf' }] } }));
+
+  const result = await run(glassix, 'send_message', { conversationId: 7, department: 'Support', text: 'Two files.', files: [PDF, PHOTO] });
+
+  assert.equal(result.done, 'Message sent.');
+  assert.deepEqual(result.attachments, ['price-list.pdf, Document']);
+  assert.match(result.note, /^Only 1 of the 2 files was attached\. .* the message went out without it\. Tell the user\.$/);
+
+  const none = world(() => ({ status: 200, body: { status: 'Pending', attachments: [] } }));
+  const withText = await run(none.glassix, 'send_message', { conversationId: 7, department: 'Support', text: 'One file.', files: [PDF] });
+
+  assert.match(withText.note, /^The file was not attached\. /);
+  assert.match((await run(none.glassix, 'send_message', { conversationId: 7, department: 'Support', text: 'Two files.', files: [PDF, PHOTO] })).note, /^None of the 2 files was attached\. /);
+  // With no text either, the customer got a message with nothing in it, and that is not reported as a message sent.
+  await assert.rejects(run(none.glassix, 'send_message', { conversationId: 7, department: 'Support', files: [PDF] }),
+    (error: UserError) => error.code === 'empty_message' && error.message.startsWith('Glassix did not attach the file and still sent the message, so the customer got an empty message.'));
+});
+
+test('a link that is not a public https link is refused before anything is sent', async () => {
+  const { glassix, state } = world();
+  const here = { conversationId: 7, department: 'Support', text: 'Hello' };
+
+  for (const [link, why] of [
+    ['http://files.example.com/a.pdf', /must start with https/], ['ftp://files.example.com/a.pdf', /must start with https/], ['file:///C:/Users/dana/secret.txt', /must start with https/],
+    ['C:\\Users\\dana\\secret.txt', /must start with https|whole link/], ['price-list.pdf', /whole link/], ['https://files.example.com/a b.pdf', /whole link/], [`https://files.example.com/a${String.fromCodePoint(0x200b)}.pdf`, /whole link/],
+    ['https://dana:secret@files.example.com/a.pdf', /user name and password/],
+    ['https://127.0.0.1/a.pdf', /public host name/], ['https://2130706433/a.pdf', /public host name/], ['https://0x7f.1/a.pdf', /public host name/], ['https://[::1]/a.pdf', /public host name/], ['https://169.254.169.254/latest/meta-data', /public host name/],
+    ['https://localhost/a.pdf', /public host name/], ['https://intranet/a.pdf', /public host name/], ['https://files.corp/a.pdf', /public host name/], ['https://printer.local/a.pdf', /public host name/], ['https://db.internal/a.pdf', /public host name/],
+    ['https://files.example.com:8443/a.pdf', /public host name/], ['https://files.example.com./a.pdf', /public host name/],
+  ] as const) {
+    await assert.rejects(run(glassix, 'send_message', { ...here, files: [link] }), why, link);
+  }
+
+  await assert.rejects(run(glassix, 'send_message', { ...here, files: Array.from({ length: 6 }, (_, index) => `https://files.example.com/${index}.pdf`) }));
+  await assert.rejects(run(glassix, 'send_message', { ...here, files: [`https://files.example.com/${'a'.repeat(2000)}`] }));
+  await assert.rejects(run(glassix, 'send_message', { ...here, files: PDF }));
+  assert.equal(state.requests.length, 0);
+
+  // A name in another script is a public host name too, and goes out in the form every server reads.
+  await run(glassix, 'send_message', { ...here, files: ['https://קבצים.example.com/מחירון.pdf'] });
+  assert.deepEqual((changes(state.requests)[0]!.body as { files: string[] }).files, ['https://xn--5dbqm8ad.example.com/%D7%9E%D7%97%D7%99%D7%A8%D7%95%D7%9F.pdf']);
+});
+
+test('a message without a conversation carries files on WhatsApp only', async () => {
+  const { glassix, state } = fake([SALES], (request) => ({ status: 200, body: { status: 'Pending', files: ((request.body as { files?: string[] }).files ?? []).map((_, index) => `stored-${index}.pdf`) } }));
+  const message = { channel: 'WhatsApp', from: '15555550100', to: '15555550123', text: 'Your invoice.', files: [PDF] };
+
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, channel: 'SMS' }), /An SMS carries no file/);
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, files: ['https://10.0.0.5/a.pdf'] }), /public host name/);
+  assert.equal(state.requests.length, 0);
+
+  const result = await run(glassix, 'send_message_without_conversation', message);
+
+  assert.deepEqual(result, { done: 'Glassix accepted the message. That is not a delivery: whether it reached the phone is not known here.', department: 'Sales', status: 'Pending', files: 1 });
+  assert.deepEqual(state.requests[0]!.body, { protocolType: 'WhatsApp', from: '15555550100', to: '15555550123', text: 'Your invoice.', files: [PDF] });
+  // The same text with another file is another message, the same one again is a repeat.
+  await assert.rejects(run(glassix, 'send_message_without_conversation', message), (error: UserError) => error.code === 'sent_twice');
+  await run(glassix, 'send_message_without_conversation', { ...message, files: [PHOTO] });
 });

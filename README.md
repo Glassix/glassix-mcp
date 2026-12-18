@@ -86,7 +86,7 @@ These tools change something in Glassix:
 
 | Tool | What it does |
 |---|---|
-| Send message (`send_message`) | Sends a text message to the customer of a conversation, on the conversation's channel. |
+| Send message (`send_message`) | Sends a message to the customer of a conversation, on the conversation's channel: a text, files given as links, or both. |
 | Add note (`add_note`) | Adds an internal note to a conversation. The customer never sees it. |
 | Create conversation (`create_conversation`) | Opens a conversation with one customer on WhatsApp, SMS or email. Nothing is sent to the customer unless the greeting is asked for. The department needs a number or address of its own on that channel; which one the conversation writes from cannot be chosen. |
 | Set conversation state (`set_conversation_state`) | Closes, reopens, snoozes or sets as pending. |
@@ -96,7 +96,7 @@ These tools change something in Glassix:
 | Set fields (`set_fields`) | Changes the subject and the numbered fields. A field the department turned off is not written. |
 | Set summary (`set_summary`) | Writes the conversation's summary. |
 | Set my status (`set_my_status`) | Sets your own status: Online, Offline or a break. |
-| Send message without a conversation (`send_message_without_conversation`) | Sends one SMS or WhatsApp text to one phone number, from a number or SMS sender name of the department that "list channels" shows. |
+| Send message without a conversation (`send_message_without_conversation`) | Sends one SMS or WhatsApp text to one phone number, from a number or SMS sender name of the department that "list channels" shows. On WhatsApp it can carry files given as links. |
 
 Every tool works through the documented [Glassix public API](https://docs.glassix.com), as you: it sees and changes what your user may, and nothing else. A user with the read-only role can read and cannot change.
 
@@ -105,7 +105,7 @@ Every tool works through the documented [Glassix public API](https://docs.glassi
 - Each tool that changes something is marked as such. An app that goes by these marks, such as Claude, asks you before the tool runs. Read what it is about to send, and to whom. Do not set these tools to run without asking.
 - A message that was sent cannot be taken back.
 - A change is sent once. If the connection breaks before Glassix answers, the tool says that it does not know whether the change was made, and does not send it again. The one exception is safe: when Glassix refuses the access token, it did nothing, and the change is sent again with a new token.
-- Each running copy of the server sends at most 10 messages to people in a minute and 100 in an hour, whatever it is asked. It does not send the same text to a conversation or to a number twice within a minute, and it does not add the same note or open the same conversation twice within a minute: a call is repeated by mistake far more often than on purpose.
+- Each running copy of the server sends at most 10 messages to people in a minute and 100 in an hour, whatever it is asked. It does not send the same text with the same files to a conversation or to a number twice within a minute, and it does not add the same note or open the same conversation twice within a minute: a call is repeated by mistake far more often than on purpose.
 - Changes to one conversation are made one after another, in the order they were asked for, also when they are asked for at the same time.
 - A call that the app cancels sends nothing more to Glassix. A request that had already left cannot be taken back.
 - The greeting of a new conversation and the message about a change of state are the department's own texts. The assistant cannot show them to you before they go out. Afterwards they are in the conversation.
@@ -116,7 +116,8 @@ Every tool works through the documented [Glassix public API](https://docs.glassi
 - "Send message without a conversation" reports that Glassix accepted the message. That is not a delivery, and the server cannot find out later whether the message arrived. When Glassix or the channel's provider refuses the message, the tool gives their reason, and says so when the sender is not one the department lists.
 - A numbered field that the department turned off is not written, because its agents would never see the value. It can still be cleared.
 - Setting your status with no department sets it in every department you are in, up to 20. Do Not Disturb stays as it was unless you say otherwise.
-- Files, buttons and message templates cannot be sent, and a conversation cannot be moved to another department or deleted.
+- A file is sent as an https link, at most 5 in a message. Glassix downloads the file and attaches it. The server opens no link and reads no file from your computer: it passes the link to Glassix inside the request, and to no other place. A link must be on a public host name and need no sign-in; a link with a user name, a port, an address made of numbers or a name inside a network is refused. Glassix sends the message without a file that it could not download, that is too large, or whose kind the department does not allow, and reports no error, so the tool counts what was attached and says when a file is missing.
+- A file on your computer, buttons and message templates cannot be sent, and a conversation cannot be moved to another department or deleted.
 
 ### Departments
 

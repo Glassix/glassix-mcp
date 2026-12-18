@@ -288,6 +288,13 @@ function eventOf(text: unknown): Json {
 // A plain message, and the messages Glassix writes to the customer itself, such as the greeting and the closing message.
 const isToCustomer = (kind: unknown): boolean => typeof kind === 'string' && kind.endsWith('Message');
 
+// The files of a message, each by its name and kind only. A file's address is a link that opens the file for anyone who holds it, so it stays out.
+export const filesOf = (attachments: unknown): string[] => some(attachments).map((attachment) => {
+  const { originalFileName, fileIdentifier, type: kind } = object(attachment);
+
+  return [label(originalFileName) || label(fileIdentifier), label(kind)].filter(Boolean).join(', ');
+}).filter(Boolean);
+
 function messageOf(transaction: unknown): Json {
   const { dateTime, type, text, html, status, fromParticipant, fromProtocolType, attachments } = object(transaction);
   const sender = object(fromParticipant);
@@ -296,11 +303,7 @@ function messageOf(transaction: unknown): Json {
   const fromHtml = typeof html === 'string' && html.trim() ? htmlToText(html) : '';
   // Glassix keeps a note whole in its html only.
   const body = isNote ? fromHtml || noteText(text) : !isMessage ? '' : typeof text === 'string' && text.trim() ? fromGlassix(text) : fromHtml;
-  const files = some(attachments).map((attachment) => {
-    const { originalFileName, fileIdentifier, type: kind } = object(attachment);
-
-    return [label(originalFileName) || label(fileIdentifier), label(kind)].filter(Boolean).join(', ');
-  }).filter(Boolean);
+  const files = filesOf(attachments);
 
   return compact({
     at: date(dateTime),
@@ -315,7 +318,6 @@ function messageOf(transaction: unknown): Json {
     ...(isMessage || isNote ? {} : eventOf(text)),
     // Where a message is on its way to the customer. Notes and events have no such thing.
     status: isMessage ? label(status) : '',
-    // The file's name and kind only. Its address is a link that opens the file for anyone who holds it, so it stays out.
     attachments: files,
     // A message with neither text nor file is not an empty message: it holds something the connector cannot read, such as buttons, a list, a location or a sticker.
     ...(isMessage && !body.trim() && files.length === 0 ? { unreadable: true } : {}),

@@ -219,7 +219,7 @@ export class Glassix {
   }
 
   // Counts one message that is about to go to a person, and refuses it past the limit.
-  // With a text, it also refuses a message whose text was counted in the last minute: the same words to the same conversation, sent twice by mistake.
+  // With a text, it also refuses a message whose text was counted in the last minute: the same words and files to the same conversation, sent twice by mistake.
   // The entry is returned so that a message Glassix refused can give its key back.
   countMessage(text = ''): { key: string } {
     // Only a fingerprint of the text is kept, not the text.
@@ -231,7 +231,7 @@ export class Glassix {
 
     const lastMinute = this.messages.filter(({ at }) => at > now - SAME_TEXT_MS);
     if (key && lastMinute.some((message) => message.key === key)) {
-      throw new UserError('This text was already given for this conversation less than a minute ago, so it was not sent again. Read the conversation to see whether the customer got it. To send the same text once more, wait a minute.', 'sent_twice');
+      throw new UserError('This message was already given for this conversation less than a minute ago, so it was not sent again. Read the conversation to see whether the customer got it. To send the same message once more, wait a minute.', 'sent_twice');
     }
 
     if (this.messages.length >= MAX_MESSAGES_AN_HOUR || lastMinute.length >= MAX_MESSAGES_A_MINUTE) {
