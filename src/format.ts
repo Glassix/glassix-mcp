@@ -378,6 +378,34 @@ export function cannedReplyOf(reply: unknown): Json {
   return compact({ id: typeof replyId === 'number' ? replyId : undefined, title: label(title), category: label(categoryName), language: label(culture, 20), text: cleanText(body, MAX_REPLY_LENGTH), addsTags: labels(autoTags) });
 }
 
+// A channel the department writes to customers from. Glassix says "ticket" where the connector says "conversation".
+export function channelOf(source: unknown): Json {
+  const { protocolType, identifier, name, isDefault, canSendWithoutTicket } = object(source);
+  if (!channel(protocolType) || !label(identifier)) {
+    return {};
+  }
+
+  return compact({
+    channel: channel(protocolType),
+    identifier: label(identifier),
+    name: label(name),
+    isDefault: isDefault === true ? true : undefined,
+    canSendWithoutConversation: canSendWithoutTicket === true,
+  });
+}
+
+const FIELD_KEY = /^field(?:[1-9]|10)$/;
+
+// One of a department's numbered fields, named as set_fields takes it. Anything that is not one of the ten is left out.
+export function fieldOf(field: unknown): Json {
+  const { key, title, isEnabled, isRequired } = object(field);
+  if (typeof key !== 'string' || !FIELD_KEY.test(key)) {
+    return {};
+  }
+
+  return compact({ field: key === 'field1' ? 'subject' : key, title: label(title), turnedOff: isEnabled === false ? true : undefined, required: isRequired === true ? true : undefined });
+}
+
 export function statusOf(status: unknown): Json {
   const { status: name, _doNotDisturb: doNotDisturb } = object(status);
 

@@ -61,7 +61,7 @@ export class Glassix {
 
   constructor(
     private readonly send: Send,
-    private readonly session: Pick<Session, 'accessToken' | 'departments' | 'family' | 'forgetAccessToken' | 'signInId' | 'userName'>,
+    private readonly session: Pick<Session, 'accessToken' | 'departments' | 'family' | 'forgetAccessToken' | 'signInId' | 'userId' | 'userName'>,
     private readonly now: () => number = Date.now,
   ) {}
 
@@ -154,6 +154,16 @@ export class Glassix {
     }
 
     return userName;
+  }
+
+  // The signed-in user's id: what "me" stands for where Glassix takes an id only.
+  async myId(): Promise<string> {
+    const userId = await this.session.userId();
+    if (!userId) {
+      throw new UserError('Glassix did not give the signed-in user\'s id, so "me" cannot be used here. Give the user\'s id: list_users shows the ids.');
+    }
+
+    return userId;
   }
 
   // Counts one message that is about to go to a person, and refuses it past the limit.

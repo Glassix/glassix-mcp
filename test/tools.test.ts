@@ -5,7 +5,7 @@ import { UserError } from '../src/config.js';
 import type { Glassix } from '../src/glassix.js';
 import type { HttpRequest } from '../src/http.js';
 import { glassixDate, pageOf, READ_TOOLS } from '../src/tools.js';
-import { fake, SALES, SUPPORT } from './fake.js';
+import { DANA_ID, fake, SALES, SUPPORT } from './fake.js';
 
 const CONTACT = '7a10856d-6d27-4a2a-a8e9-641d26566dab';
 
@@ -32,7 +32,7 @@ const queryOf = (request: HttpRequest) => Object.fromEntries(new URLSearchParams
 
 test('every read tool is marked by name, title and description, and its input is a set of checked fields', () => {
   assert.deepEqual(READ_TOOLS.map((tool) => tool.name), [
-    'search_conversations', 'my_inbox', 'get_conversation', 'list_conversations_by_date', 'get_contact', 'list_users', 'list_tags', 'list_canned_replies', 'my_status',
+    'search_conversations', 'my_inbox', 'get_conversation', 'list_conversations_by_date', 'get_contact', 'list_users', 'list_tags', 'list_canned_replies', 'list_channels', 'list_fields', 'my_status',
   ]);
   for (const tool of READ_TOOLS) {
     assert.ok(tool.title && tool.description.length > 40, tool.name);
@@ -94,7 +94,7 @@ test('an empty page that is not the last says so', async () => {
 test('search checks its input before anything is sent', async () => {
   const { glassix, state } = fake([SALES]);
 
-  for (const bad of [{ ownerIds: ['me'] }, { states: ['Deleted'] }, { since: 'yesterday' }, { since: '2026-13-45' }, { page: 0 }, { page: 501 }, { query: 'x'.repeat(501) }, { tags: [''] }, { sortOrder: 'newest' }]) {
+  for (const bad of [{ ownerIds: ['mine'] }, { ownerIds: ['dana@acme.example'] }, { states: ['Deleted'] }, { since: 'yesterday' }, { since: '2026-13-45' }, { page: 0 }, { page: 501 }, { query: 'x'.repeat(501) }, { tags: [''] }, { sortOrder: 'newest' }]) {
     await assert.rejects(run(glassix, 'search_conversations', bad), JSON.stringify(bad));
   }
 
@@ -306,6 +306,74 @@ test('users, tags and canned replies are read once and kept, and name their depa
   ]);
 });
 
+test('"me" as an owner is searched by the signed-in user\'s id, once, beside other owners', async () => {
+  const other = '7a10856d-6d27-4a2a-a8e9-641d26566dab';
+  const { glassix, state } = fake([SALES], () => ({ status: 200, body: { tickets: [], totalCount: 0, hasMore: false } }));
+
+  await run(glassix, 'search_conversations', { ownerIds: ['me', other, ' ME '], states: ['Closed'] });
+  assert.deepEqual((state.requests[0]!.body as any).ownerIds, [DANA_ID, other]);
+
+  // An older Glassix gives no user id: nothing is sent, and the answer says what to give instead.
+  state.userId = '';
+  await assert.rejects(run(glassix, 'search_conversations', { ownerIds: ['me'] }), (error: UserError) => /list_users/.test(error.message));
+  assert.equal(state.requests.length, 1);
+});
+
+test('the channels are listed with what to send from, kept for a minute, and can be narrowed to one kind', async () => {
+  const channels = [
+    { protocolType: 'WhatsApp', identifier: '15555550100', name: 'Support line', isDefault: true, canSendWithoutTicket: true },
+    { protocolType: 'SMS', identifier: 'ACME', name: '', isDefault: false, canSendWithoutTicket: false },
+    { protocolType: 'Mail', identifier: 'help@acme.example', name: 'Help desk', isDefault: true, canSendWithoutTicket: false, apiKey: 'never shown' },
+    // A row that names no channel or nothing to send from says nothing, and is left out.
+    { protocolType: 'Undefined', identifier: '15555550101' }, { protocolType: 'SMS', identifier: '' }, 'not a channel',
+  ];
+  const { glassix, state } = fake([SALES, SUPPORT], (_, department) => ({ status: 200, body: { channels: department.id === SALES.id ? channels : [] } }));
+
+  assert.deepEqual(await run(glassix, 'list_channels', { department: 'Sales' }), {
+    department: 'Sales',
+    channels: [
+      { channel: 'WhatsApp', identifier: '15555550100', name: 'Support line', isDefault: true, canSendWithoutConversation: true },
+      { channel: 'SMS', identifier: 'ACME', canSendWithoutConversation: false },
+      { channel: 'Mail', identifier: 'help@acme.example', name: 'Help desk', isDefault: true, canSendWithoutConversation: false },
+    ],
+  });
+  assert.deepEqual((await run(glassix, 'list_channels', { channel: 'SMS' })).channels, [{ department: 'Sales', channel: 'SMS', identifier: 'ACME', canSendWithoutConversation: false }]);
+  assert.deepEqual(state.requests.map((request) => `${request.method} ${pathOf(request)} ${request.bearer}`), ['GET protocols/identifiers token-1111-1', 'GET protocols/identifiers token-2222-2']);
+
+  state.clock += 61_000;
+  await run(glassix, 'list_channels', { department: 'Sales' });
+  assert.equal(state.requests.length, 3);
+});
+
+test('the fields are listed by the name set_fields takes, and whatever is not one of the ten is left out', async () => {
+  const fields = [
+    { key: 'field1', title: 'Subject', isEnabled: true, isRequired: false },
+    { key: 'field2', title: 'Order number', isEnabled: true, isRequired: true },
+    { key: 'field3', title: 'Field 3', isEnabled: false, isRequired: false },
+    { key: 'field10', title: '', isEnabled: true, isRequired: false },
+    { key: 'field11', title: 'No such field', isEnabled: true, isRequired: false },
+    { key: 'owner', title: 'Not a field', isEnabled: true, isRequired: false },
+  ];
+  const { glassix, state } = fake([SALES], () => ({ status: 200, body: { fields } }));
+
+  assert.deepEqual(await run(glassix, 'list_fields'), {
+    department: 'Sales',
+    fields: [{ field: 'subject', title: 'Subject' }, { field: 'field2', title: 'Order number', required: true }, { field: 'field3', title: 'Field 3', turnedOff: true }, { field: 'field10' }],
+  });
+  await run(glassix, 'list_fields');
+  assert.deepEqual(state.requests.map((request) => `${request.method} ${pathOf(request)}`), ['GET tickets/fields']);
+});
+
+test('a workspace whose Glassix has no such list yet says so, and what to do instead', async () => {
+  const { glassix } = fake([SALES, SUPPORT], (_, department) => (department.id === SALES.id ? { status: 404, body: null } : { status: 200, body: { channels: [], fields: [] } }));
+
+  await assert.rejects(run(glassix, 'list_channels', { department: 'Sales' }), (error: UserError) => error.code === 'not_available' && error.message === 'This Glassix workspace cannot list its channels yet. Ask the user for the number or address to send from.');
+  await assert.rejects(run(glassix, 'list_fields', { department: 'Sales' }), (error: UserError) => error.code === 'not_available' && /what each numbered field holds/.test(error.message));
+  // Another failure is passed on as it is.
+  const refused = fake([SALES], () => ({ status: 429, body: null }));
+  await assert.rejects(run(refused.glassix, 'list_channels'), (error: UserError) => error.code === 'rate_limited');
+});
+
 test('my status is shown for each department', async () => {
   const { glassix } = fake([SALES, SUPPORT], (_, department) => ({ status: 200, body: department.id === SALES.id ? { status: 'Online', _status: 10, _doNotDisturb: false } : { status: 'Break', _status: 2, _doNotDisturb: true } }));
 
@@ -323,6 +391,10 @@ test('no answer of any tool holds an access token, and what customers wrote arri
 
     if (path.startsWith('contacts/get')) {
       return { status: 200, body: { id: CONTACT, name: injected } };
+    }
+
+    if (path === 'protocols/identifiers' || path === 'tickets/fields') {
+      return { status: 200, body: { channels: [{ protocolType: 'WhatsApp', identifier: injected, name: injected }], fields: [{ key: 'field2', title: injected }] } };
     }
 
     return { status: 200, body: path.startsWith('users/getstatus') ? { status: 'Online' } : path.includes('tickets') ? { tickets: [hostile], hasMore: false } : [{ name: injected, title: injected, text: injected, UserName: injected }] };

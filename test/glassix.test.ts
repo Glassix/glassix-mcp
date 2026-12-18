@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { UserError } from '../src/config.js';
 import { apiError, Glassix, labelled, MAX_DEPARTMENTS_AT_ONCE } from '../src/glassix.js';
 import type { Department } from '../src/tokens.js';
-import { fake, SALES, SUPPORT, SUPPORT_TOO } from './fake.js';
+import { DANA_ID, fake, SALES, SUPPORT, SUPPORT_TOO } from './fake.js';
 
 test('a department is named apart by its id only when another has the same name', () => {
   assert.deepEqual(labelled([SALES, SUPPORT, SUPPORT_TOO]).map((department) => department.label), ['Sales', `Support (${SUPPORT.id})`, `support (${SUPPORT_TOO.id})`]);
@@ -279,6 +279,9 @@ test('at most a hundred messages go to people in an hour, and the same text does
 test('"me" is the signed-in user, and is refused when Glassix did not name one', async () => {
   assert.equal(await fake([SALES]).glassix.me(), 'dana@acme.example');
 
-  const nameless = new Glassix(async () => ({ status: 200, body: null }), { signInId: async () => 'x', family: async () => 4, departments: async () => [SALES], accessToken: async () => 'token', forgetAccessToken: () => undefined, userName: async () => ' ' });
+  const nameless = new Glassix(async () => ({ status: 200, body: null }), { signInId: async () => 'x', family: async () => 4, departments: async () => [SALES], accessToken: async () => 'token', forgetAccessToken: () => undefined, userName: async () => ' ', userId: async () => '' });
   await assert.rejects(nameless.me(), /did not say who is signed in/);
+  // An older Glassix gives no user id. "me" then says what to give instead.
+  await assert.rejects(nameless.myId(), (error: UserError) => /did not give the signed-in user's id/.test(error.message) && /list_users/.test(error.message));
+  assert.equal(await fake([SALES]).glassix.myId(), DANA_ID);
 });

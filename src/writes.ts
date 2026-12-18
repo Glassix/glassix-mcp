@@ -250,7 +250,7 @@ export const WRITE_TOOLS: WriteTool[] = [
     name: 'create_conversation',
     title: 'Create conversation',
     description:
-      'Open a new Glassix conversation with one customer, on WhatsApp, SMS or email. Nothing is sent to the customer unless sendGreeting is true: use send_message with the new conversation\'s id to write to them.' + BY_REQUEST,
+      'Open a new Glassix conversation with one customer, on WhatsApp, SMS or email. Nothing is sent to the customer unless sendGreeting is true: use send_message with the new conversation\'s id to write to them. list_channels shows which channels the department has.' + BY_REQUEST,
     destructive: true,
     input: {
       channel: z.enum(['WhatsApp', 'SMS', 'Mail']).describe('The channel the customer is reached on.'),
@@ -444,7 +444,7 @@ export const WRITE_TOOLS: WriteTool[] = [
   writeTool({
     name: 'set_fields',
     title: 'Set fields',
-    description: 'Change the subject or the other fields of a Glassix conversation. Only the fields given change, and what they held is replaced. An empty text clears a field. What each numbered field means is set per department: the events of a conversation name the fields that were changed in it.' + BY_REQUEST,
+    description: 'Change the subject or the other fields of a Glassix conversation. Only the fields given change, and what they held is replaced. An empty text clears a field. What each numbered field means is set per department: list_fields names them, and says which ones the department has turned off.' + BY_REQUEST,
     destructive: true,
     input: {
       conversationId,
@@ -546,7 +546,7 @@ export const WRITE_TOOLS: WriteTool[] = [
     destructive: true,
     input: {
       channel: z.enum(['SMS', 'WhatsApp']).describe('The channel to send on.'),
-      from: z.string().max(20).describe('The department\'s own number on that channel, with the country code, digits only. For SMS it can be the department\'s sender name instead, up to 11 letters and digits. No tool lists a department\'s numbers: ask the user.'),
+      from: z.string().max(20).describe('The department\'s own number on that channel, with the country code, digits only. For SMS it can be the department\'s sender name instead, up to 11 letters and digits. list_channels shows the department\'s numbers and sender names, and whether it allows a message without a conversation on each.'),
       to: z.string().max(20).describe('The phone number that gets the message, with its country code, such as 15555550123. One number per call.'),
       text: text(MAX_MESSAGE_LENGTH).describe('The message, as plain text. It is sent exactly as written.'),
       department: newDepartment,

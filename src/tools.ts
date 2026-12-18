@@ -1,7 +1,7 @@
 // The tools that read from Glassix. Each one calls documented endpoints of the public API and returns a short JSON text.
 import { z } from 'zod';
 import { UserError } from './config.js';
-import { answer, cannedReplyOf, contactOf, conversationOf, fullConversationOf, type Json, statusOf, tagOf, userOf } from './format.js';
+import { answer, cannedReplyOf, channelOf, contactOf, conversationOf, fieldOf, fullConversationOf, type Json, statusOf, tagOf, userOf } from './format.js';
 import { type Glassix, MAX_CONVERSATION_BYTES, type Place } from './glassix.js';
 
 export interface ReadTool {
@@ -16,6 +16,8 @@ export interface ReadTool {
 const USERS_MAX_AGE_MS = 60_000;
 export const TAGS_MAX_AGE_MS = 10 * 60_000;
 const CANNED_REPLIES_MAX_AGE_MS = 10 * 60_000;
+const CHANNELS_MAX_AGE_MS = 60_000;
+const FIELDS_MAX_AGE_MS = 10 * 60_000;
 const DEFAULT_INBOX_LIMIT = 30;
 const DEFAULT_MESSAGES = 100;
 const CLOCK_MARGIN_MS = 30_000;
@@ -121,6 +123,18 @@ function rowsOf(answers: { department: Place; value: unknown }[], shape: (item: 
   return answers.flatMap(({ department: from, value }) => list(value).map((item) => (answers.length > 1 ? { department: from.label, ...shape(item) } : shape(item))));
 }
 
+// A list that a workspace's Glassix may not have yet: it then answers "not found", which says nothing to the user.
+function orNotYet(read: Promise<unknown>, what: string, instead: string): Promise<unknown> {
+  return read.catch((error: unknown) => {
+    throw error instanceof UserError && error.code === 'not_found' ? new UserError(`This Glassix workspace cannot list ${what} yet. ${instead}`, 'not_available') : error;
+  });
+}
+
+// The list inside each department's answer, with the rows that say nothing left out.
+function listsIn(answers: { department: Place; value: unknown }[], member: string, shape: (item: unknown) => Json): { department: Place; value: Json[] }[] {
+  return answers.map(({ department: from, value }) => ({ department: from, value: list(object(value)[member]).map(shape).filter((row) => Object.keys(row).length > 0) }));
+}
+
 export function define<Shape extends z.ZodRawShape, Tool extends ReadTool = ReadTool>(tool: Omit<Tool, 'input' | 'run'> & { input: Shape; run(glassix: Glassix, args: z.infer<z.ZodObject<Shape>>): Promise<string> }): Tool {
   return { ...tool, run: (glassix: Glassix, args: unknown) => tool.run(glassix, args as z.infer<z.ZodObject<Shape>>) } as unknown as Tool;
 }
@@ -136,7 +150,7 @@ export const READ_TOOLS: ReadTool[] = [
       query: z.string().max(500).optional().describe('Free text, searched in the subject and fields, the customers\' names and identifiers, and the messages. Put it in double quotes for an exact match. Words are matched whole: a Hebrew word with a prefix letter, such as ההזמנה, is another word than הזמנה. A conversation\'s id as the text finds that conversation.'),
       phoneNumber: z.string().max(50).optional().describe('A customer\'s phone number with its country code, such as 15555550123. Spaces, dashes and a leading + are removed.'),
       email: z.string().max(254).optional().describe('A customer\'s email address.'),
-      ownerIds: z.array(z.string().regex(GUID, 'Use an id such as 7a10856d-6d27-4a2a-a8e9-641d26566dab.')).max(50).optional().describe('Ids of the users who own the conversations: a user\'s id from list_users, or the ownerId of a conversation in another answer. Use 00000000-0000-0000-0000-000000000000 for conversations with no owner.'),
+      ownerIds: z.array(z.string().max(40).refine((owner) => GUID.test(owner) || owner.trim().toLowerCase() === 'me', 'Use "me", or an id such as 7a10856d-6d27-4a2a-a8e9-641d26566dab.')).max(50).optional().describe('The users who own the conversations. "me" is the signed-in user: use it for the user\'s own conversations in any state. Otherwise a user\'s id from list_users, or the ownerId of a conversation in another answer. Use 00000000-0000-0000-0000-000000000000 for conversations with no owner.'),
       states: z.array(state).max(4).optional().describe('Left out, conversations in every state are returned.'),
       tags: z.array(z.string().min(1).max(100)).max(20).optional().describe('The conversation must carry every tag listed. Tags are matched exactly, upper and lower case included.'),
       since: dateTime.optional().describe(`Conversations opened at or after this time. A date alone is the start of that day in UTC. ${IN_UTC}`),
@@ -145,7 +159,7 @@ export const READ_TOOLS: ReadTool[] = [
       page: z.number().int().min(1).max(500).optional().describe('Ask for the next page while hasMore is true, also after a page with few conversations or none.'),
       department,
     },
-    async run(glassix, { department: wanted, since, until, sortOrder = 'Newest', page = 1, phoneNumber, ...given }) {
+    async run(glassix, { department: wanted, since, until, sortOrder = 'Newest', page = 1, phoneNumber, ownerIds, ...given }) {
       const phone = phoneNumber?.trim() ? phoneNumber.replace(/[\s().+\-\p{Cf}]/gu, '') : undefined;
       if (phone !== undefined && !/^[0-9]{3,20}$/.test(phone)) {
         throw new UserError('Give phoneNumber as digits, with the country code, such as 15555550123.');
@@ -156,7 +170,8 @@ export const READ_TOOLS: ReadTool[] = [
       }
 
       const departments = await glassix.departments(wanted);
-      const filters = { ...given, ...(phone ? { phoneNumber: phone } : {}) };
+      const owners = ownerIds ? [...new Set(await Promise.all(ownerIds.map((owner) => (GUID.test(owner) ? owner : glassix.myId()))))] : undefined;
+      const filters = { ...given, ...(owners ? { ownerIds: owners } : {}), ...(phone ? { phoneNumber: phone } : {}) };
       const body = { ...filters, ...(since ? { since: utc(since).toISOString() } : {}), ...(until ? { until: utc(until, true).toISOString() } : {}), sortOrder, page };
       const { answers, notes } = await glassix.each(departments, (from) => glassix.call(from, { method: 'POST', path: 'search/tickets', body }));
       const perDepartment = answers.map(({ department: from, value }) => conversationsIn(glassix, from, object(value).tickets));
@@ -338,6 +353,38 @@ export const READ_TOOLS: ReadTool[] = [
     async run(glassix, { search, department: wanted }) {
       const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => glassix.listed(from, 'cannedreplies/getall', CANNED_REPLIES_MAX_AGE_MS));
       return answer(only(answers), 'cannedReplies', holding(rowsOf(answers, cannedReplyOf), search, ['title', 'category', 'text']), notes);
+    },
+  }),
+
+  define({
+    name: 'list_channels',
+    title: 'List channels',
+    description:
+      'List the channels a Glassix department writes to customers from: its WhatsApp, SMS, email and Apple Messages numbers and addresses, each with the name the department gave it. identifier is what send_message_without_conversation takes as from. '
+      + 'canSendWithoutConversation says whether the department allows a message on that channel without a conversation. isDefault marks the department\'s default channel of its kind. A number that a company shares between its departments is not listed.' + BY_OTHERS,
+    input: {
+      channel: z.enum(['WhatsApp', 'SMS', 'Mail', 'AppleBusinessChat']).optional().describe('Return only the channels of this kind. Mail is email, and AppleBusinessChat is Apple Messages.'),
+      department,
+    },
+    async run(glassix, { channel, department: wanted }) {
+      const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => orNotYet(glassix.listed(from, 'protocols/identifiers', CHANNELS_MAX_AGE_MS), 'its channels', 'Ask the user for the number or address to send from.'));
+      const channels = listsIn(answers, 'channels', channelOf).map(({ department: from, value }) => ({ department: from, value: channel ? value.filter((each) => each.channel === channel) : value }));
+
+      return answer(only(answers), 'channels', rowsOf(channels, object), notes);
+    },
+  }),
+
+  define({
+    name: 'list_fields',
+    title: 'List fields',
+    description:
+      'List what a Glassix department calls its ten conversation fields. field is the name set_fields takes and get_conversation shows; title is what the department\'s agents see, in the signed-in user\'s language. '
+      + 'turnedOff marks a field the department does not use. required marks a field the department wants filled before a conversation is transferred or closed.' + BY_OTHERS,
+    input: { department },
+    async run(glassix, { department: wanted }) {
+      const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => orNotYet(glassix.listed(from, 'tickets/fields', FIELDS_MAX_AGE_MS), 'the names of its fields', 'Ask the user what each numbered field holds.'));
+
+      return answer(only(answers), 'fields', rowsOf(listsIn(answers, 'fields', fieldOf), object), notes);
     },
   }),
 

@@ -4,6 +4,7 @@ import type { Department } from '../src/tokens.js';
 
 export const SALES = { id: '11111111-1111-4111-8111-111111111111', name: 'Sales' };
 export const SUPPORT = { id: '22222222-2222-4222-8222-222222222222', name: 'Support' };
+export const DANA_ID = '9f3c2a10-5b7e-4c1d-8a2f-0d6e4b9c7a11';
 export const SUPPORT_TOO = { id: '33333333-3333-4333-8333-333333333333', name: 'support' };
 
 // Stands in for the session and for the Glassix API. Each department gets its own access token, and a token can be ended.
@@ -16,12 +17,14 @@ export function fake(departments: Department[], answerOf: (request: HttpRequest,
     departments,
     clock: 1_000_000,
     signIn: 'first-sign-in' as string | null,
+    userId: DANA_ID,
   };
   const session = {
     signInId: async () => state.signIn,
     family: async () => 4 as const,
     departments: async () => state.departments,
     userName: async () => 'dana@acme.example',
+    userId: async () => state.userId,
     accessToken: async (departmentId: string) => {
       if (!state.tokens.has(departmentId)) {
         state.tokens.set(departmentId, `token-${departmentId.slice(0, 4)}-${++state.minted}`);

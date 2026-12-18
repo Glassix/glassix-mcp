@@ -2,7 +2,7 @@
 
 An MCP server that lets an AI assistant, such as Claude, work with your Glassix conversations. It runs on your own computer, and you sign in through the browser with your normal Glassix login.
 
-Status: work in progress. It signs you in and reads conversations, your inbox, contacts, users, tags, canned replies and your own status. It changes conversations: it opens one, sends a message, adds a note, assigns, sets the state, the tags, the fields and the summary. It also sets your own status and sends an SMS or WhatsApp text without a conversation. It is not on npm yet, so for now it is built from this repository.
+Status: work in progress. It signs you in and reads conversations, your inbox, contacts, users, tags, canned replies, a department's channels and field names, and your own status. It changes conversations: it opens one, sends a message, adds a note, assigns, sets the state, the tags, the fields and the summary. It also sets your own status and sends an SMS or WhatsApp text without a conversation. It is not on npm yet, so for now it is built from this repository.
 
 ## What you need
 
@@ -68,9 +68,9 @@ A sign-in lasts 7 days (12 hours for Glassix support staff). It also ends when y
 | Tool | What it does |
 |---|---|
 | Sign in (`sign_in`) | Opens the approval page and returns the confirmation code. |
-| Who am I (`who_am_i`) | Shows the signed-in user, the workspace and the departments. |
+| Who am I (`who_am_i`) | Shows the signed-in user and their user id, the workspace and the departments. |
 | Sign out (`sign_out`) | Ends the sign-in at Glassix and removes it from this computer. |
-| Search conversations (`search_conversations`) | Finds conversations by text, phone number, email, owner, state, tags and opening date. 20 per department and page. |
+| Search conversations (`search_conversations`) | Finds conversations by text, phone number, email, owner, state, tags and opening date. 20 per department and page. The owner can be `me`: your own conversations, in any state. |
 | My inbox (`my_inbox`) | Lists the open conversations that are waiting: yours, the unassigned ones, or all. |
 | Get conversation (`get_conversation`) | Reads one conversation with its messages, notes and events, or with the messages and notes only. |
 | List conversations by date (`list_conversations_by_date`) | Lists every conversation of a time frame of up to one month. |
@@ -78,6 +78,8 @@ A sign-in lasts 7 days (12 hours for Glassix support staff). It also ends when y
 | List users (`list_users`) | Lists a department's users with their status, roles and teams, or the ones that hold a text. |
 | List tags (`list_tags`) | Lists a department's tags. |
 | List canned replies (`list_canned_replies`) | Lists a department's canned replies, or the ones that hold a text. |
+| List channels (`list_channels`) | Lists the numbers and addresses a department writes from on WhatsApp, SMS, email and Apple Messages, and whether a message can go out on each without a conversation. |
+| List fields (`list_fields`) | Lists what a department calls its ten conversation fields, and which are turned off or required. |
 | My status (`my_status`) | Shows your own status and Do Not Disturb, in one department or in each. |
 
 These tools change something in Glassix:
@@ -136,7 +138,7 @@ The tools return short answers, not everything Glassix holds:
 
 ### Limits
 
-Glassix limits how many requests a user can send to each kind of request per minute, in each department. The limits depend on your workspace's plan and are listed in the [rate limits guide](https://docs.glassix.com/docs/rate-limits). When one is reached the tool says so, and it works again in the next minute. Users, tags and canned replies are kept in the server's memory for a while (1 to 10 minutes), because their limits are low.
+Glassix limits how many requests a user can send to each kind of request per minute, in each department. The limits depend on your workspace's plan and are listed in the [rate limits guide](https://docs.glassix.com/docs/rate-limits). When one is reached the tool says so, and it works again in the next minute. Users, tags, canned replies, channels and field names are kept in the server's memory for a while (1 to 10 minutes), because their limits are low.
 
 ## What is stored, and where
 
@@ -144,7 +146,7 @@ Glassix limits how many requests a user can send to each kind of request per min
 |---|---|---|
 | The sign-in (a refresh token) and the kind of network address it was made over (IPv4 or IPv6) | The operating system's keychain: Windows Credential Manager, macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). One entry per workspace address, under the service name `glassix-mcp`. On Linux without a Secret Service it goes to the kernel keyring, which is emptied when you log out. | Until you sign out, or until the server next uses it and Glassix answers that it has ended |
 | Access tokens for the Glassix API | The server's memory only | Up to 3 hours, or until the server stops |
-| Lists of users, tags and canned replies, and the department each conversation was seen in | The server's memory only | 1 to 10 minutes for the lists. Until the server stops for the rest. All of it is dropped when another sign-in is saved. |
+| Lists of users, tags, canned replies, channels and field names, and the department each conversation was seen in | The server's memory only | 1 to 10 minutes for the lists. Until the server stops for the rest. All of it is dropped when another sign-in is saved. |
 | A lock file, `.glassix-mcp/<workspace address>.lock` in your home folder | Disk. It holds a random id and nothing else. | While a request to the Glassix sign-in service is running. If the server is killed in that moment the file stays until the next request. The folder itself stays. |
 
 No token is ever written to a file or a log, and no tool returns one.
@@ -173,6 +175,7 @@ Then restart the app that runs the server.
 
 - A tool answers "Set GLASSIX_WORKSPACE…" or "GLASSIX_BASE_DOMAIN must be…": the setting is in the `env` part of the app's MCP configuration. The same line is in the app's log of the server.
 - A tool answers that you are in too many departments: name the department in your request, by its name or its id.
+- A tool answers that the workspace cannot list its channels or its field names yet: your workspace's Glassix does not have that list yet. Tell the assistant the number to send from, or what a field holds.
 - A tool answers "Not signed in": ask the assistant to sign in. A sign-in also ends when your network changes.
 
 ## Development

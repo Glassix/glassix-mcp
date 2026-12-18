@@ -94,6 +94,8 @@ async function describeSignIn({ config, session, signIn }: App): Promise<string 
 
   return [
     `Signed in to ${place(config)} as ${identity.userName}.`,
+    // The id is what the search takes as an owner, where "me" stands for it.
+    ...(identity.userId ? [`User id: ${identity.userId}`] : []),
     // No full stop after the last name: it would read as part of the name.
     `Departments (${departments.length}): ${departments.map((department) => department.label).join(', ')}`,
     ...(departments.length > MAX_DEPARTMENTS_AT_ONCE ? [`That is more than ${MAX_DEPARTMENTS_AT_ONCE} departments, so every request must name one: ask the user which department they mean.`] : []),
@@ -102,7 +104,7 @@ async function describeSignIn({ config, session, signIn }: App): Promise<string 
 }
 
 const server = new McpServer(
-  { name: 'glassix-mcp', title: 'Glassix MCP connector', version: '0.3.0' },
+  { name: 'glassix-mcp', title: 'Glassix MCP connector', version: '0.4.0' },
   {
     instructions:
       'The user signs in to Glassix in their browser. Call sign_in, show the user the confirmation code it returns, and let them approve in the browser. Never ask the user for a password, an API key or a secret: the connector does not take any. '
@@ -145,7 +147,7 @@ server.registerTool(
   'who_am_i',
   {
     title: 'Who am I',
-    description: 'Show which Glassix user is signed in, in which workspace, and the departments they can work in.',
+    description: 'Show which Glassix user is signed in, with their user id, in which workspace, and the departments they can work in.',
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   tool(async (current) => {
