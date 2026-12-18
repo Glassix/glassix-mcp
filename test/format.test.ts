@@ -291,6 +291,8 @@ test('a time is shown to the second, and a summary or field that is cut says so'
   assert.equal(shown.summary?.length, 2000);
   assert.equal(conversationOf({ id: 1, ticketSummary: { value: 's'.repeat(2100) } }, 'Support').summary, `${'s'.repeat(2000)}… [100 more characters cut]`);
   assert.equal(shown.fields?.field2, 'short');
+  // A field of several lines is read back with its lines.
+  assert.equal((fullConversationOf({ id: 1, field4: 'One\r\nTwo\u202E', transactions: [] }, 'Support', 10) as Shown).fields?.field4, 'One\nTwo');
   assert.equal(shown.fields?.field4, `${'f'.repeat(1000)}… [500 more characters cut]`);
 });
 

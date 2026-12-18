@@ -85,7 +85,12 @@ export class Glassix {
     const name = plainText(itsName ?? wanted, 100).toLowerCase();
     const matches = all.filter((department) => (id ? department.id.toLowerCase() === id.toLowerCase() && (!itsName || department.name.toLowerCase() === name) : department.name.toLowerCase() === name));
     if (matches.length === 0) {
-      throw new UserError(`This user has no department "${plainText(wanted, 100).replaceAll('"', '\'')}". who_am_i lists the departments.`);
+      const shown = plainText(wanted, 100).replaceAll('"', '\'');
+      const ofId = id && itsName ? all.find((department) => department.id.toLowerCase() === id.toLowerCase()) : undefined;
+      // A name and an id that disagree are never resolved to either. Saying whose id it is saves a look through the list.
+      throw new UserError(ofId
+        ? `"${shown}" gives a name and an id that do not belong to one department: that id is the department ${ofId.label}. Give the name or the id of the one you mean.`
+        : `This user has no department "${shown}". Give a department's whole name or its whole id: who_am_i lists the departments.`);
     }
 
     if (matches.length > 1) {
@@ -323,6 +328,34 @@ export class Glassix {
   }
 }
 
+const REASON_KEYS = ['title', 'message', 'error', 'detail', 'details', 'description'];
+
+// A channel's provider often gives its reason as a record. The words a person can read are taken from it; anything else is given as it came.
+function providerReason(text: string): string {
+  const found: string[] = [];
+  const read = (value: unknown, depth: number): void => {
+    if (depth > 3 || typeof value !== 'object' || value === null) {
+      return;
+    }
+
+    for (const [key, inner] of Array.isArray(value) ? value.slice(0, 5).map((each) => ['', each] as const) : Object.entries(value)) {
+      if (typeof inner === 'string' && REASON_KEYS.includes(key) && inner.trim()) {
+        found.push(inner.trim().replace(/[.:]+$/, ''));
+      } else {
+        read(inner, depth + 1);
+      }
+    }
+  };
+
+  try {
+    read(JSON.parse(text.slice(0, 10_000)), 0);
+  } catch {
+    return text;
+  }
+
+  return found.length > 0 ? [...new Set(found)].slice(0, 4).join(': ') : text;
+}
+
 // Turns a refusal of the public API into a message the user can act on. The API has several shapes for the reason, depending on the endpoint.
 export function apiError(status: number, body: unknown): UserError {
   const { message, ErrorMessage: errorMessage, Message: otherMessage, errors, title, serviceProviderError } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
@@ -330,7 +363,7 @@ export function apiError(status: number, body: unknown): UserError {
   const invalid = typeof errors === 'object' && errors !== null ? [...new Set(Object.values(errors).flat().filter((reason) => typeof reason === 'string'))].join(' ') : '';
   const reason = [invalid, message, errorMessage, otherMessage, title].find((text): text is string => typeof text === 'string' && text.trim().length > 0);
   // When a message could not be sent, the channel's own reason comes beside Glassix's.
-  const provider = typeof serviceProviderError === 'string' && serviceProviderError.trim() ? ` (${plainText(serviceProviderError, MAX_DETAIL_LENGTH)})` : '';
+  const provider = typeof serviceProviderError === 'string' && serviceProviderError.trim() ? ` (${plainText(providerReason(serviceProviderError), MAX_DETAIL_LENGTH)})` : '';
   const detail = reason ? ` Glassix said: ${plainText(reason, MAX_DETAIL_LENGTH)}${provider}` : '';
 
   switch (status) {

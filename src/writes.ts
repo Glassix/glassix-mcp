@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { UserError } from './config.js';
 import { answer, conversationOf, date, type Json, plainText } from './format.js';
 import { type Glassix, MAX_CONVERSATION_BYTES, type Place } from './glassix.js';
-import { dateTime, define, GUID, list, object, type ReadTool, remember, TAGS_MAX_AGE_MS, utc } from './tools.js';
+import { CHANNELS_MAX_AGE_MS, dateTime, define, FIELDS_MAX_AGE_MS, GUID, list, object, phoneOf, type ReadTool, remember, TAGS_MAX_AGE_MS, utc } from './tools.js';
 
 export interface WriteTool extends ReadTool {
   // False when the tool only adds something that stays inside Glassix. True when it replaces or removes something, or reaches a customer.
@@ -75,8 +75,6 @@ const newDepartment = z.string().max(150).optional().describe('The department to
 const quoted = (names: string[]): string => names.map((each) => `"${plainText(each, 100).replaceAll('"', '\'')}"`).join(', ');
 // A time to the second, in UTC, as the read tools show times.
 const shownTime = (time: Date): string => time.toISOString().replace(/\.\d+Z$/, 'Z');
-// A phone number the way people write it: with spaces, dashes and brackets, and with "(0)" for the zero that is left out after a country code.
-const phoneOf = (value: string): string => value.replace(/\(0\)/g, '').replace(/[\s().\-\p{Cf}]/gu, '');
 
 function writeTool<Shape extends z.ZodRawShape>(tool: Parameters<typeof define<Shape, WriteTool>>[0]): WriteTool {
   return define<Shape, WriteTool>(tool);
@@ -94,6 +92,8 @@ interface Change extends Sent {
   prepare?: (department: Place, conversation: () => Promise<Json>) => Promise<Sent>;
   // Whether the conversation already is as the change would make it. Asked only after Glassix refused the change.
   isAlready?: (conversation: Json) => boolean;
+  // Why Glassix refused the change, when the conversation shows it. Asked only after a refusal, too.
+  whyRefused?: (conversation: Json) => string | undefined;
 }
 
 // Sends one change to the department the conversation is in.
@@ -102,7 +102,7 @@ async function change(
   { conversationId: id, department: wanted }: { conversationId: number; department?: string | undefined },
   method: 'POST' | 'PUT' | 'DELETE',
   action: string,
-  { query, body, reachesCustomer = false, prepare, isAlready }: Change = {},
+  { query, body, reachesCustomer = false, prepare, isAlready, whyRefused }: Change = {},
 ): Promise<{ department: Place; value: unknown; wasAlready: boolean }> {
   const what = `conversation ${id}`;
   // An answer counts as the conversation only when it carries the conversation's id.
@@ -126,7 +126,8 @@ async function change(
   const sent: Sent = { ...(query ? { query } : {}), ...(body === undefined ? {} : { body }), ...(await prepare?.(department, () => read(department)).catch((error: unknown) => {
     throw isNotThere(error) ? missing('Nothing was changed.') : error;
   })) };
-  const counted = reachesCustomer ? glassix.countMessage(typeof reachesCustomer === 'string' ? `${department.id} ${id} ${reachesCustomer}` : '') : undefined;
+  // The same words count as the same text whatever their letter case and the blanks around and between them.
+  const counted = reachesCustomer ? glassix.countMessage(typeof reachesCustomer === 'string' ? `${department.id} ${id} ${reachesCustomer.trim().replace(/\s+/g, ' ').toLowerCase()}` : '') : undefined;
 
   try {
     const value = await glassix.change(department, { method, path: `tickets/${action}/${id}`, ...sent });
@@ -160,10 +161,15 @@ async function change(
       }
 
       if ((conversation as Json).state === 'Closed' && sent.query?.nextState !== 'Open') {
-        // Glassix's own words follow, since it may have had another reason too. For some changes they speak of messages.
+        // Glassix's own words follow only when they give another reason. When they speak of the closed conversation they add nothing, and for some changes they speak of messages.
         const said = / Glassix said: .*$/.exec(error.message)?.[0] ?? '';
 
-        throw new UserError(`Conversation ${id} is closed, so nothing was changed. Set it to Open first with set_conversation_state, if the user wants that.${said}`, 'closed');
+        throw new UserError(`Conversation ${id} is closed, so nothing was changed. Set it to Open first with set_conversation_state, if the user wants that.${/clos/i.test(said) ? '' : said}`, 'closed');
+      }
+
+      const why = whyRefused?.(conversation as Json);
+      if (why) {
+        throw new UserError(why, 'refused');
       }
     }
 
@@ -250,7 +256,7 @@ export const WRITE_TOOLS: WriteTool[] = [
     name: 'create_conversation',
     title: 'Create conversation',
     description:
-      'Open a new Glassix conversation with one customer, on WhatsApp, SMS or email. Nothing is sent to the customer unless sendGreeting is true: use send_message with the new conversation\'s id to write to them. list_channels shows which channels the department has.' + BY_REQUEST,
+      'Open a new Glassix conversation with one customer, on WhatsApp, SMS or email. Nothing is sent to the customer unless sendGreeting is true: use send_message with the new conversation\'s id to write to them. The department must have a number or address of its own on that channel, which list_channels shows; this tool cannot choose between several, and its answer does not say which one the conversation writes from.' + BY_REQUEST,
     destructive: true,
     input: {
       channel: z.enum(['WhatsApp', 'SMS', 'Mail']).describe('The channel the customer is reached on.'),
@@ -333,8 +339,11 @@ export const WRITE_TOOLS: WriteTool[] = [
       const { department, wasAlready } = await change(glassix, conversation, 'PUT', 'setstate', {
         query: { nextState: state, sendTicketStateChangedMessage: String(notifyCustomer) },
         reachesCustomer: notifyCustomer,
-        // A snoozed conversation is not "already" snoozed: the time asked for may be another.
+        // A snoozed conversation is not "already" snoozed: the time asked for may be another, and Glassix does not move it.
         isAlready: (current) => state !== 'Snoozed' && current.state === state,
+        whyRefused: (current) => (state === 'Snoozed' && current.state === 'Snoozed'
+          ? `Conversation ${conversation.conversationId} is already snoozed, so nothing was changed. To snooze it until another time, set it to Open first and then snooze it again, if the user wants that.`
+          : undefined),
         ...(wake ? { body: { awakeOnDateTimeUTC: wake.toISOString() } } : {}),
       });
       if (wasAlready) {
@@ -444,7 +453,7 @@ export const WRITE_TOOLS: WriteTool[] = [
   writeTool({
     name: 'set_fields',
     title: 'Set fields',
-    description: 'Change the subject or the other fields of a Glassix conversation. Only the fields given change, and what they held is replaced. An empty text clears a field. What each numbered field means is set per department: list_fields names them, and says which ones the department has turned off.' + BY_REQUEST,
+    description: 'Change the subject or the other fields of a Glassix conversation. Only the fields given change, and what they held is replaced. An empty text clears a field. What each numbered field means is set per department: list_fields names them. A field the department has turned off is not written, since its agents would never see it; it can still be cleared.' + BY_REQUEST,
     destructive: true,
     input: {
       conversationId,
@@ -466,7 +475,25 @@ export const WRITE_TOOLS: WriteTool[] = [
         throw new UserError('Give the subject or at least one field to change.');
       }
 
-      const { department } = await change(glassix, { conversationId: id, department: wanted }, 'PUT', 'setfields', { body });
+      const { department } = await change(glassix, { conversationId: id, department: wanted }, 'PUT', 'setfields', {
+        body,
+        prepare: async (place) => {
+          // Only a numbered field that is being written can be one the department turned off: the subject is always on, and clearing is always allowed.
+          const written = Object.keys(body).filter((field) => field !== 'field1' && body[field] !== '');
+          if (written.length === 0) {
+            return {};
+          }
+
+          // The department's fields are read as its tags are. When they cannot be read, the change goes on: an older Glassix has no such list.
+          const known = list(object(await glassix.listed(place, 'tickets/fields', FIELDS_MAX_AGE_MS).catch(() => undefined)).fields).map(object);
+          const off = written.filter((field) => known.some((each) => typeof each.key === 'string' && each.key.toLowerCase() === field && each.isEnabled === false));
+          if (off.length > 0) {
+            throw new UserError(`The department ${place.label} has turned off ${off.join(', ')}, so nothing was changed: its agents would not see what is written there. list_fields shows the fields it uses.`, 'field_off');
+          }
+
+          return {};
+        },
+      });
 
       return done('Fields set.', id, department, { set: Object.keys(body).map((field) => (field === 'field1' ? 'subject' : field)) });
     },
@@ -546,7 +573,7 @@ export const WRITE_TOOLS: WriteTool[] = [
     destructive: true,
     input: {
       channel: z.enum(['SMS', 'WhatsApp']).describe('The channel to send on.'),
-      from: z.string().max(20).describe('The department\'s own number on that channel, with the country code, digits only. For SMS it can be the department\'s sender name instead, up to 11 letters and digits. list_channels shows the department\'s numbers and sender names, and whether it allows a message without a conversation on each.'),
+      from: z.string().max(20).describe('The department\'s own number on that channel, with the country code, digits only. For SMS it can be the department\'s sender name instead, up to 11 letters and digits. Take it from list_channels: the identifier of a channel of that kind whose canSendWithoutConversation is true, never a channel\'s name, which is only a label.'),
       to: z.string().max(20).describe('The phone number that gets the message, with its country code, such as 15555550123. One number per call.'),
       text: text(MAX_MESSAGE_LENGTH).describe('The message, as plain text. It is sent exactly as written.'),
       department: newDepartment,
@@ -563,11 +590,22 @@ export const WRITE_TOOLS: WriteTool[] = [
       }
 
       const department = await glassix.one(wanted);
+      const sender = from.trim().replace(/^\+/, '');
       glassix.countMessage();
       const sent = object(await glassix.change(department, {
         method: 'POST',
         path: 'protocols/send',
-        body: { protocolType: channel, from: from.trim().replace(/^\+/, ''), to: number.replace(/^\+/, ''), text: message },
+        body: { protocolType: channel, from: sender, to: number.replace(/^\+/, ''), text: message },
+      }).catch(async (error: unknown) => {
+        if (!(error instanceof UserError && error.code === 'bad_request')) {
+          throw error;
+        }
+
+        // Glassix answers a sender that is not the department's in the words it has for a channel that is turned off. So the department's own list is asked. A number that the company shares is not in it, which is why this is said only after a refusal.
+        const own = object(await glassix.listed(department, 'protocols/identifiers', CHANNELS_MAX_AGE_MS).catch(() => undefined)).channels;
+        const isListed = !Array.isArray(own) || own.map(object).some((each) => String(each.protocolType).toLowerCase() === channel.toLowerCase() && String(each.identifier).replace(/^\+/, '').toLowerCase() === sender.toLowerCase());
+
+        throw isListed ? error : new UserError(`${error.message} Note: ${plainText(sender, 20)} is not among the ${channel} channels that list_channels shows for ${department.label}, which is the likely reason.`, error.code);
       }));
       if (typeof sent.errorMessage === 'string' && sent.errorMessage.trim()) {
         throw new UserError(`Glassix answered with a problem for this message, so it may not have been sent. Glassix said: ${plainText(sent.errorMessage, 300)}`);

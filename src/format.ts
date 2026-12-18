@@ -314,7 +314,8 @@ export function fullConversationOf(ticket: unknown, department: string, maxMessa
   const head = compact({
     ...conversationOf(source, department),
     agents: some(source.participants).filter((participant) => isPresent(participant) && object(participant).type === 'User').map(participantOf).filter(hasContent),
-    fields: compact(Object.fromEntries([2, 3, 4, 5, 6, 7, 8, 9, 10].map((number) => [`field${number}`, longLabel(source[`field${number}`], MAX_FIELD_LENGTH)]))),
+    // A field can hold several lines, and is read back as it was written.
+    fields: compact(Object.fromEntries([2, 3, 4, 5, 6, 7, 8, 9, 10].map((number) => [`field${number}`, typeof source[`field${number}`] === 'string' ? cleanText(source[`field${number}`] as string, MAX_FIELD_LENGTH) : '']))),
     uniqueArgument: label(source.uniqueArgument),
   });
   const shown = fit(transactions.slice(-maxMessages).map(messageOf), 'newest', MAX_ANSWER_BYTES - size(head)).kept;
@@ -378,15 +379,19 @@ export function cannedReplyOf(reply: unknown): Json {
   return compact({ id: typeof replyId === 'number' ? replyId : undefined, title: label(title), category: label(categoryName), language: label(culture, 20), text: cleanText(body, MAX_REPLY_LENGTH), addsTags: labels(autoTags) });
 }
 
+export const CHANNEL_KINDS = ['WhatsApp', 'SMS', 'Mail', 'AppleBusinessChat'] as const;
+
 // A channel the department writes to customers from. Glassix says "ticket" where the connector says "conversation".
+// Only the four kinds the list is for are taken, each written one way.
 export function channelOf(source: unknown): Json {
   const { protocolType, identifier, name, isDefault, canSendWithoutTicket } = object(source);
-  if (!channel(protocolType) || !label(identifier)) {
+  const kind = CHANNEL_KINDS.find((each) => typeof protocolType === 'string' && each.toLowerCase() === protocolType.toLowerCase());
+  if (!kind || !label(identifier)) {
     return {};
   }
 
   return compact({
-    channel: channel(protocolType),
+    channel: kind,
     identifier: label(identifier),
     name: label(name),
     isDefault: isDefault === true ? true : undefined,
@@ -432,6 +437,33 @@ export function fit<T>(items: T[], keep: 'first' | 'newest', budget = MAX_ANSWER
   }
 
   return { kept: keep === 'first' ? kept : kept.reverse(), leftOut: items.length - kept.length };
+}
+
+// The text of an answer that is one page of conversations. A conversation that is left out of a page would be lost: the next page starts after it.
+// So when a page does not fit, its conversations are given without their summaries, and the ones that still do not fit by id and opening time only.
+export function pageAnswer(result: Json, conversations: Json[], notes: string[] = []): string {
+  const whole = (rows: Json[], extra: string[]): string => JSON.stringify({ ...result, ...(notes.length + extra.length > 0 ? { notes: [...notes, ...extra] } : {}), conversations: rows });
+  const fits = (text: string): boolean => Buffer.byteLength(text) <= MAX_ANSWER_BYTES;
+  const full = whole(conversations, []);
+  if (fits(full)) {
+    return full;
+  }
+
+  const withoutSummary = 'The summaries were left out so that the whole page fits. get_conversation gives a conversation\'s summary.';
+  const slim = conversations.map(({ summary: _summary, ...rest }) => rest);
+  const short = conversations.map(({ id, department, opened }) => compact({ id, department, opened }));
+  for (let kept = slim.length; kept >= 0; kept--) {
+    const byIdOnly = slim.length - kept;
+    const text = whole([...slim.slice(0, kept), ...short.slice(kept)], [
+      withoutSummary,
+      ...(byIdOnly > 0 ? [`The last ${byIdOnly} conversations of this page are given by id and opening time only, so that none is lost. Read one with get_conversation.`] : []),
+    ]);
+    if (fits(text) || kept === 0) {
+      return text;
+    }
+  }
+
+  return full;
 }
 
 // The text of a tool's answer: the list that fits, and a note when part of it was left out.

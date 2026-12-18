@@ -71,15 +71,15 @@ A sign-in lasts 7 days (12 hours for Glassix support staff). It also ends when y
 | Who am I (`who_am_i`) | Shows the signed-in user and their user id, the workspace and the departments. |
 | Sign out (`sign_out`) | Ends the sign-in at Glassix and removes it from this computer. |
 | Search conversations (`search_conversations`) | Finds conversations by text, phone number, email, owner, state, tags and opening date. 20 per department and page. The owner can be `me`: your own conversations, in any state. |
-| My inbox (`my_inbox`) | Lists the open conversations that are waiting: yours, the unassigned ones, or all. |
+| My inbox (`my_inbox`) | Lists the open conversations that are waiting: yours, the unassigned ones, or all. Conversations a bot is handling are in no view, and no total is given. |
 | Get conversation (`get_conversation`) | Reads one conversation with its messages, notes and events, or with the messages and notes only. |
 | List conversations by date (`list_conversations_by_date`) | Lists every conversation of a time frame of up to one month. |
 | Get contact (`get_contact`) | Reads a customer's contact: name, phone numbers, email addresses. |
 | List users (`list_users`) | Lists a department's users with their status, roles and teams, or the ones that hold a text. |
 | List tags (`list_tags`) | Lists a department's tags. |
 | List canned replies (`list_canned_replies`) | Lists a department's canned replies, or the ones that hold a text. |
-| List channels (`list_channels`) | Lists the numbers and addresses a department writes from on WhatsApp, SMS, email and Apple Messages, and whether a message can go out on each without a conversation. |
-| List fields (`list_fields`) | Lists what a department calls its ten conversation fields, and which are turned off or required. |
+| List channels (`list_channels`) | Lists the numbers and addresses a department writes from on WhatsApp, SMS, email and Apple Messages, and whether the department allows a message on each without a conversation. A number that a company shares between its departments is not listed. |
+| List fields (`list_fields`) | Lists what a department calls its ten conversation fields, in your language, and which are turned off or required. It does not show whether a department wants tags or a summary before closing. |
 | My status (`my_status`) | Shows your own status and Do Not Disturb, in one department or in each. |
 
 These tools change something in Glassix:
@@ -88,15 +88,15 @@ These tools change something in Glassix:
 |---|---|
 | Send message (`send_message`) | Sends a text message to the customer of a conversation, on the conversation's channel. |
 | Add note (`add_note`) | Adds an internal note to a conversation. The customer never sees it. |
-| Create conversation (`create_conversation`) | Opens a conversation with one customer on WhatsApp, SMS or email. Nothing is sent to the customer unless the greeting is asked for. |
+| Create conversation (`create_conversation`) | Opens a conversation with one customer on WhatsApp, SMS or email. Nothing is sent to the customer unless the greeting is asked for. The department needs a number or address of its own on that channel; which one the conversation writes from cannot be chosen. |
 | Set conversation state (`set_conversation_state`) | Closes, reopens, snoozes or sets as pending. |
 | Assign conversation (`assign_conversation`) | Gives a conversation to a user, to you, to the next available agent, or to nobody. |
 | Add tags (`add_tags`) | Adds tags from the department's list. |
 | Remove tag (`remove_tag`) | Removes one tag. |
-| Set fields (`set_fields`) | Changes the subject and the numbered fields. |
+| Set fields (`set_fields`) | Changes the subject and the numbered fields. A field the department turned off is not written. |
 | Set summary (`set_summary`) | Writes the conversation's summary. |
 | Set my status (`set_my_status`) | Sets your own status: Online, Offline or a break. |
-| Send message without a conversation (`send_message_without_conversation`) | Sends one SMS or WhatsApp text to one phone number. |
+| Send message without a conversation (`send_message_without_conversation`) | Sends one SMS or WhatsApp text to one phone number, from a number or SMS sender name of the department that "list channels" shows. |
 
 Every tool works through the documented [Glassix public API](https://docs.glassix.com), as you: it sees and changes what your user may, and nothing else. A user with the read-only role can read and cannot change.
 
@@ -111,7 +111,8 @@ Every tool works through the documented [Glassix public API](https://docs.glassi
 - Tags are written as the department spells them. A tag the department does not have, or keeps for its bots and automations, is refused, and so is removing a tag the conversation does not carry. When the department's list of tags cannot be read, no tag is added.
 - A change that is already so, such as closing a closed conversation or assigning it to its owner, is answered as such and not as an error. A closed conversation must be set to Open before anything else in it can change.
 - A change goes to the department the conversation is in. When the server has not seen the conversation since it started and you are in 2 to 20 departments, it reads the conversation first to find its department.
-- "Send message without a conversation" reports that Glassix accepted the message. That is not a delivery, and the server cannot find out later whether the message arrived.
+- "Send message without a conversation" reports that Glassix accepted the message. That is not a delivery, and the server cannot find out later whether the message arrived. When Glassix or the channel's provider refuses the message, the tool gives their reason, and says so when the sender is not one the department lists.
+- A numbered field that the department turned off is not written, because its agents would never see the value. It can still be cleared.
 - Setting your status with no department sets it in every department you are in, up to 20. Do Not Disturb stays as it was unless you say otherwise.
 - Files, buttons and message templates cannot be sent, and a conversation cannot be moved to another department or deleted.
 
@@ -123,13 +124,15 @@ A user in more than 20 departments names the department on every request. The on
 
 ### Times
 
-Times in the answers are in UTC. A time given to a tool without a zone is read as UTC, and a local time is given with its offset, such as `2026-12-01T09:00:00+02:00`. Tell the assistant your time zone when you ask for a time of day, to snooze a conversation until the morning for example.
+Times in the answers are in UTC. The one exception is the time of a snooze inside a conversation's events, which Glassix keeps in the department's own time zone. A time given to a tool without a zone is read as UTC, and a local time is given with its offset, such as `2026-12-01T09:00:00+02:00`. Tell the assistant your time zone when you ask for a time of day, to snooze a conversation until the morning for example.
 
 ### What the assistant gets
 
 The tools return short answers, not everything Glassix holds:
 
-- A conversation in a list has its id, department, state, subject, owner, customers, channel, tags, dates and summary. Its messages come only with "get conversation".
+- A conversation in a list has its id, department, state, subject, owner and the owner's id, customers, channel, tags, dates and summary. When one department was asked, it is named once at the top. Its messages come only with "get conversation".
+- A page of conversations is never cut short: when it is too long for one answer, the summaries are left out, and after that the last conversations are given by id and opening time only.
+- The search's count of matches comes from Glassix and is an upper bound. It can be far higher than the conversations the pages hold, and it can change from page to page. The tool says so when a page holds fewer conversations than were counted, and says when to stop asking for pages that come back empty.
 - A long message is cut at 4,000 characters, and an answer at about 60 KB. The answer says what was left out.
 - A note is given by its text. An event, such as a new owner, a tag or a changed field, is given by its kind, who did it and what changed. The ids and full names that Glassix keeps with it are left out.
 - A message that came as html only is read as text. Nothing inside a tag or a comment is passed on.
@@ -146,7 +149,7 @@ Glassix limits how many requests a user can send to each kind of request per min
 |---|---|---|
 | The sign-in (a refresh token) and the kind of network address it was made over (IPv4 or IPv6) | The operating system's keychain: Windows Credential Manager, macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). One entry per workspace address, under the service name `glassix-mcp`. On Linux without a Secret Service it goes to the kernel keyring, which is emptied when you log out. | Until you sign out, or until the server next uses it and Glassix answers that it has ended |
 | Access tokens for the Glassix API | The server's memory only | Up to 3 hours, or until the server stops |
-| Lists of users, tags, canned replies, channels and field names, and the department each conversation was seen in | The server's memory only | 1 to 10 minutes for the lists. Until the server stops for the rest. All of it is dropped when another sign-in is saved. |
+| Lists of users, tags, canned replies, channels and field names, the department each conversation was seen in, and for the last hour the time of each message sent to a person with a fingerprint of its text (not the text) | The server's memory only | 1 to 10 minutes for the lists, one hour for the sent messages, until the server stops for the departments. The lists and the departments are dropped when another sign-in is saved. |
 | A lock file, `.glassix-mcp/<workspace address>.lock` in your home folder | Disk. It holds a random id and nothing else. | While a request to the Glassix sign-in service is running. If the server is killed in that moment the file stays until the next request. The folder itself stays. |
 
 No token is ever written to a file or a log, and no tool returns one.
@@ -175,6 +178,9 @@ Then restart the app that runs the server.
 
 - A tool answers "Set GLASSIX_WORKSPACE…" or "GLASSIX_BASE_DOMAIN must be…": the setting is in the `env` part of the app's MCP configuration. The same line is in the app's log of the server.
 - A tool answers that you are in too many departments: name the department in your request, by its name or its id.
+- A tool answers that several departments have that name: it lists them with their ids. Tell the assistant which one you mean.
+- Creating a conversation is refused with "No phone number … was found": the department has no number of its own on that channel. "List channels" shows what it has.
+- A message without a conversation is refused with "The message was not sent": the reason beside it comes from the channel's provider, a balance that ran out for example.
 - A tool answers that the workspace cannot list its channels or its field names yet: your workspace's Glassix does not have that list yet. Tell the assistant the number to send from, or what a field holds.
 - A tool answers "Not signed in": ask the assistant to sign in. A sign-in also ends when your network changes.
 
