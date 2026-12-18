@@ -2,7 +2,8 @@
 // They are marked as not read-only, so an app that goes by the marks asks the user before one runs.
 import { z } from 'zod';
 import { UserError } from './config.js';
-import { answer, buttonsOf, conversationOf, date, filesOf, type Json, plainText } from './format.js';
+import { answer, buttonsOf, cleanText, conversationOf, date, filesOf, type Json, plainText } from './format.js';
+import { ACCOUNT, filled, MAX_TEMPLATE_TEXT } from './templates.js';
 import { type Glassix, MAX_CONVERSATION_BYTES, type Place } from './glassix.js';
 import { CHANNELS_MAX_AGE_MS, dateTime, define, FIELDS_MAX_AGE_MS, GUID, list, object, phoneOf, type ReadTool, remember, TAGS_MAX_AGE_MS, utc } from './tools.js';
 
@@ -136,6 +137,19 @@ const buttonList = z.array(z.strictObject({
   }
 });
 type Button = { title: string; link?: string | undefined };
+// A WhatsApp template, by its account, name and language, with the values of its parameters. A value is one line: WhatsApp refuses a line break, a tab or four spaces in a row.
+const templateInput = z.strictObject({
+  whatsappBusinessAccountId: z.string().max(20).regex(ACCOUNT, 'Give the id of the WhatsApp business account: digits only.').describe('The WhatsApp business account the template belongs to, as given to list_whatsapp_templates.'),
+  name: name(512).describe('The template\'s name, as list_whatsapp_templates shows it.'),
+  language: z.string().max(20).regex(/^[A-Za-z]{2,3}(?:[_-][A-Za-z0-9]{2,8})*$/, 'Give the template\'s language as list_whatsapp_templates shows it, such as en_US or he.').describe('The template\'s language, as list_whatsapp_templates shows it, such as en_US.'),
+  parameters: z.array(name(MAX_TEMPLATE_TEXT).refine((value) => !/ {4}/.test(value), 'Leave out the four spaces in a row: WhatsApp refuses them in a value.')).max(100).optional()
+    .describe('The values of {{1}}, {{2}} and so on, in that order, each on one line. Each replaces its {{n}} exactly as given.'),
+});
+const TEMPLATE = 'A WhatsApp template to send instead of a text: the only message that reaches a customer who has not written in the last 24 hours. list_whatsapp_templates lists them. '
+  + 'The text that goes out is the template\'s text with each {{n}} replaced by the n-th value: show it to the user before sending. The connector refuses a template that the account does not have approved, or values that do not fit it.';
+const templateKey = ({ whatsappBusinessAccountId: account, name: called, language, parameters = [] }: { whatsappBusinessAccountId: string; name: string; language: string; parameters?: string[] | undefined }): string =>
+  `template ${account} ${called.trim()} ${language.trim().toLowerCase()} ${JSON.stringify(parameters)}`;
+
 // What Glassix stored is compared with what was asked, as for files. On WhatsApp the customer may see the buttons in another form, which is said too.
 function buttonsNote(asked: number, stored: number, channel: string): Json {
   const said = [
@@ -339,8 +353,8 @@ export const WRITE_TOOLS: WriteTool[] = [
     name: 'send_message',
     title: 'Send message',
     description:
-      'Send a message to the customer of a Glassix conversation, on the conversation\'s channel, as the signed-in user: a text, files, or both, or a text with buttons. The customer receives it and it cannot be taken back. The conversation must not be closed, and the user must own it or take part in it. A snoozed or pending conversation opens again when a message is sent. '
-      + 'The status in the answer says where the message is on its way to the customer: Pending at first; read the conversation later to see whether it was delivered. attachments in the answer names the files that Glassix attached, and buttons the buttons it stored. A file keeps its own name only when the link\'s server gives one; otherwise Glassix names it. The connector sends at most 10 messages a minute, and does not send the same message to a conversation twice within a minute.' + BY_REQUEST,
+      'Send a message to the customer of a Glassix conversation, on the conversation\'s channel, as the signed-in user: a text, files, or both, a text with buttons, or a WhatsApp template. The customer receives it and it cannot be taken back. The conversation must not be closed, and the user must own it or take part in it. A snoozed or pending conversation opens again when a message is sent. '
+      + 'The status in the answer says where the message is on its way to the customer: Pending at first; read the conversation later to see whether it was delivered. attachments in the answer names the files that Glassix attached, buttons the buttons it stored, and text the text of a template as it went out. A file keeps its own name only when the link\'s server gives one; otherwise Glassix names it. The connector sends at most 10 messages a minute, and does not send the same message to a conversation twice within a minute.' + BY_REQUEST,
     destructive: true,
     input: {
       conversationId,
@@ -348,12 +362,17 @@ export const WRITE_TOOLS: WriteTool[] = [
       files: links.describe(`${FILES} How a file arrives depends on the channel. Not with buttons.`),
       buttons: buttonList.optional().describe(`Up to ${MAX_BUTTONS} buttons under the text: reply buttons, whose title becomes the customer's answer, or buttons that open a link. Only in a conversation on WhatsApp or web chat: on other channels Glassix would send the text without them, so they are refused. `
         + 'On WhatsApp a link button arrives as a line of the text with its link, and on some WhatsApp numbers the reply buttons arrive as numbered options in the text. Give a link only when the user gave it or asked for it.'),
+      whatsAppTemplate: templateInput.optional().describe(TEMPLATE),
       department: itsDepartment,
     },
-    async run(glassix, { text: message, files: given, buttons, ...conversation }) {
+    async run(glassix, { text: message, files: given, buttons, whatsAppTemplate: template, ...conversation }) {
       const files = linksOf(given);
-      if (message === undefined && files.length === 0) {
-        throw new UserError(buttons ? 'Give the text that the buttons go with.' : 'Give a text, files, or both.');
+      if (template && (message !== undefined || files.length > 0 || buttons)) {
+        throw new UserError('A template is sent alone: leave out text, files and buttons. Its text is the template\'s, with the values given.');
+      }
+
+      if (message === undefined && files.length === 0 && !template) {
+        throw new UserError(buttons ? 'Give the text that the buttons go with.' : 'Give a text, files, or both, or a WhatsApp template.');
       }
 
       if (buttons && files.length > 0) {
@@ -365,19 +384,33 @@ export const WRITE_TOOLS: WriteTool[] = [
       }
 
       let channel = '';
+      let sentText = '';
+      // Glassix takes buttons and templates on every channel, and drops buttons without a word on most, so the conversation's channel is read first.
+      const onChannels = async (current: () => Promise<Json>, allowed: string[], refusal: (on: string) => string): Promise<void> => {
+        const found = (await current()).primaryProtocolType;
+        channel = typeof found === 'string' ? found : '';
+        if (!allowed.includes(channel)) {
+          throw new UserError(refusal(`Conversation ${conversation.conversationId} is on ${channel && channel !== 'Undefined' ? plainText(channel, 40) : 'a channel Glassix did not name'}`), allowed === BUTTON_CHANNELS ? 'buttons_not_sent' : 'not_whatsapp');
+        }
+      };
       const { department, value } = await change(glassix, conversation, 'POST', 'send', {
         body: buttons ? cardOf(message as string, buttons) : { ...(message === undefined ? {} : { text: message }), ...(files.length > 0 ? { files } : {}) },
-        reachesCustomer: [sameText(message ?? ''), ...files, ...(buttons ?? []).map(({ title, link }) => `[${sameText(title)} ${link ? new URL(link.trim()).href : ''}]`)].join(' '),
-        // Glassix takes buttons on every channel and drops them without a word on most, so the conversation's channel is read first.
+        reachesCustomer: template ? templateKey(template)
+          : [sameText(message ?? ''), ...files, ...(buttons ?? []).map(({ title, link }) => `[${sameText(title)} ${link ? new URL(link.trim()).href : ''}]`)].join(' '),
         ...(buttons ? {
-          prepare: async (place: Place, current: () => Promise<Json>) => {
-            const found = (await current()).primaryProtocolType;
-            channel = typeof found === 'string' ? found : '';
-            if (!BUTTON_CHANNELS.includes(channel)) {
-              throw new UserError(`Conversation ${conversation.conversationId} is on ${channel && channel !== 'Undefined' ? plainText(channel, 40) : 'a channel Glassix did not name'}, where Glassix sends the text of a message without its buttons, so nothing was sent. Buttons reach a customer on WhatsApp and web chat only. Write the choices in the text instead, if the user wants that.`, 'buttons_not_sent');
-            }
+          prepare: async (_place: Place, current: () => Promise<Json>) => {
+            await onChannels(current, BUTTON_CHANNELS, (on) => `${on}, where Glassix sends the text of a message without its buttons, so nothing was sent. Buttons reach a customer on WhatsApp and web chat only. Write the choices in the text instead, if the user wants that.`);
 
             return {};
+          },
+        } : {}),
+        ...(template ? {
+          prepare: async (place: Place, current: () => Promise<Json>) => {
+            await onChannels(current, ['WhatsApp'], (on) => `${on}, so nothing was sent: a WhatsApp template goes only to a WhatsApp conversation.`);
+            sentText = (await filled(glassix, place, template)).text;
+
+            // Glassix may translate the text of a message with AI, and a translated text would match no template. This mark keeps it as it is.
+            return { body: { text: sentText, isWhatsAppTemplate: true } };
           },
         } : {}),
       });
@@ -385,18 +418,21 @@ export const WRITE_TOOLS: WriteTool[] = [
       const attached = filesOf(attachments);
       const stored = buttonsOf(payload).buttons;
       // With no text and no file left, what went to the customer is a message with nothing in it.
-      if (message === undefined && attached.length === 0) {
+      if (message === undefined && !template && attached.length === 0) {
         throw new UserError(`Glassix ${files.length === 1 ? 'did not attach the file' : `attached none of the ${files.length} files`} and still sent the message, so the customer got an empty message. It cannot be taken back: tell the user. ${LEFT_OUT}. Before trying again, check that each link opens the file itself with no sign-in.`, 'empty_message');
       }
       // Glassix keeps a message that its channel refused in the conversation, marked as failed.
       if (status === 'Failed') {
-        throw new UserError('Glassix put the message in the conversation, but the channel did not send it to the customer: its status is Failed. On WhatsApp this happens when the customer has not written in the last 24 hours. Sending the same text again will most likely fail too.', 'not_sent');
+        throw new UserError(template
+          ? 'Glassix put the template\'s text in the conversation, but the channel did not send it to the customer: its status is Failed. The likely reason is that the template is not one of the account of the number this conversation writes from, so Glassix sent it as a plain text, which WhatsApp refuses outside the 24 hours. Check the account with the user before trying again.'
+          : 'Glassix put the message in the conversation, but the channel did not send it to the customer: its status is Failed. On WhatsApp this happens when the customer has not written in the last 24 hours: then only a WhatsApp template reaches them (list_whatsapp_templates). Sending the same text again will most likely fail too.', 'not_sent');
       }
 
       // The status is where the message is on its way to the customer. It starts as Pending.
       return done('Message sent.', conversation.conversationId, department, {
         ...(typeof status === 'string' ? { status: plainText(status, 40) } : {}),
         ...(date(at) ? { at: date(at) } : {}),
+        ...(template ? { template: `${plainText(template.name, 100)} (${plainText(template.language, 20)})`, text: cleanText(sentText, MAX_TEMPLATE_TEXT) } : {}),
         ...(attached.length > 0 ? { attachments: attached } : {}),
         ...(stored.length > 0 ? { buttons: stored } : {}),
         ...notAttached(files.length, attached.length),
@@ -758,20 +794,24 @@ export const WRITE_TOOLS: WriteTool[] = [
     name: 'send_message_without_conversation',
     title: 'Send message without a conversation',
     description:
-      'Send one text message to one phone number, by SMS or WhatsApp, without opening a Glassix conversation: a notification, for example. On WhatsApp it can carry files. It cannot be taken back. Glassix answers that it accepted the message, which does not mean it was delivered, and this tool cannot find out later whether it was.' + BY_REQUEST,
+      'Send one text message to one phone number, by SMS or WhatsApp, without opening a Glassix conversation: a notification, for example. On WhatsApp it can carry files, or be an approved WhatsApp template. It cannot be taken back. Glassix answers that it accepted the message, which does not mean it was delivered, and this tool cannot find out later whether it was.' + BY_REQUEST,
     destructive: true,
     input: {
       channel: z.enum(['SMS', 'WhatsApp']).describe('The channel to send on.'),
       from: z.string().max(20).describe('The department\'s own number on that channel, with the country code, digits only. For SMS it can be the department\'s sender name instead, up to 11 letters and digits. Take it from list_channels: the identifier of a channel of that kind whose canSendWithoutConversation is true, never a channel\'s name, which is only a label.'),
       to: z.string().max(20).describe('The phone number that gets the message, with its country code, such as 15555550123. One number per call.'),
-      text: text(MAX_MESSAGE_LENGTH).describe('The message, as plain text. It is sent exactly as written.'),
+      text: text(MAX_MESSAGE_LENGTH).optional().describe('The message, as plain text. It is sent exactly as written. Needed unless a WhatsApp template is given.'),
       files: links.describe(`On WhatsApp only. ${FILES}`),
+      whatsAppTemplate: templateInput.optional().describe(`On WhatsApp only. ${TEMPLATE} The template must belong to the account of the number given as from: otherwise Glassix sends its text as a plain message, which WhatsApp refuses outside the 24 hours, and this tool cannot see that.`),
       department: newDepartment,
     },
-    async run(glassix, { channel, from, to, text: message, files: given, department: wanted }) {
-      const files = linksOf(given);
+    async run(glassix, { channel, from, to, text: given, files: givenFiles, whatsAppTemplate: template, department: wanted }) {
+      const files = linksOf(givenFiles);
       const number = phoneOf(to);
       const problems = [
+        ...(template && (given !== undefined || files.length > 0) ? ['A template is sent alone: leave out text and files. Its text is the template\'s, with the values given.'] : []),
+        ...(!template && given === undefined ? ['Give the text, or a WhatsApp template.'] : []),
+        ...(template && channel !== 'WhatsApp' ? ['A WhatsApp template goes on WhatsApp only.'] : []),
         ...(PHONE.test(number) ? [] : ['Give to as one phone number with its country code, such as 15555550123.']),
         ...(channel === 'WhatsApp' && !NUMBER.test(from.trim()) ? ['On WhatsApp, give from as the department\'s own number, digits only.']
           : SENDER.test(from.trim()) ? [] : ['Give from as the department\'s own number, digits only, or as its sender name of up to 11 letters and digits.']),
@@ -783,8 +823,10 @@ export const WRITE_TOOLS: WriteTool[] = [
 
       const department = await glassix.one(wanted);
       const sender = from.trim().replace(/^\+/, '');
+      // A template's text is built from the approved template before anything is counted or sent.
+      const message = template ? (await filled(glassix, department, template)).text : given as string;
       // The same text to the same number within a minute is a repeat by mistake, and here no conversation shows whether the first one went out.
-      const counted = glassix.countMessage([`direct ${department.id} ${channel} ${sender.toLowerCase()} ${number.replace(/^\+/, '')} ${sameText(message)}`, ...files].join(' '));
+      const counted = glassix.countMessage([`direct ${department.id} ${channel} ${sender.toLowerCase()} ${number.replace(/^\+/, '')} ${template ? templateKey(template) : sameText(message)}`, ...files].join(' '));
       const sent = object(await glassix.change(department, {
         method: 'POST',
         path: 'protocols/send',
@@ -825,6 +867,7 @@ export const WRITE_TOOLS: WriteTool[] = [
         done: 'Glassix accepted the message. That is not a delivery: whether it reached the phone is not known here.',
         department: department.label,
         ...(typeof sent.status === 'string' ? { status: plainText(sent.status, 40) } : {}),
+        ...(template ? { template: `${plainText(template.name, 100)} (${plainText(template.language, 20)})`, text: cleanText(message, MAX_TEMPLATE_TEXT) } : {}),
         ...(files.length > 0 ? { files: list(sent.files).length, ...notAttached(files.length, list(sent.files).length) } : {}),
       });
     },
