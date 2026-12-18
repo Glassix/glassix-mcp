@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, parse } from 'node:path';
 import { after, test } from 'node:test';
 import { z } from 'zod';
-import { UserError } from '../src/config.js';
+import { setting, UserError } from '../src/config.js';
 import type { Glassix } from '../src/glassix.js';
 import type { HttpRequest } from '../src/http.js';
 import { folderOf, MAX_LOCAL_FILE_BYTES, problemInName, readLocalFile } from '../src/localfiles.js';
@@ -120,6 +120,9 @@ test('reading files is off unless the user named a folder, and the folder cannot
     await assert.rejects(run(glassix, 'send_message', { ...here, localFiles: ['price list.pdf'] }), (error: UserError) => error.code === 'files_off' && /GLASSIX_FILES_FOLDER/.test(error.message));
     assert.equal(state.requests.length, 0);
   }
+
+  // An app that fills settings from a form passes its placeholder when the user left the field empty: that is off too, not a wrong folder.
+  await assert.rejects(folderOf(setting({ GLASSIX_FILES_FOLDER: '${user_config.files_folder}' }, 'GLASSIX_FILES_FOLDER')), (error: UserError) => error.code === 'files_off');
 
   for (const folder of [homedir(), dirname(homedir()), parse(homedir()).root, 'outbox', join(root, 'missing'), join(FOLDER, 'notes.txt')]) {
     await assert.rejects(folderOf(folder), (error: UserError) => error.code === 'files_folder', folder);

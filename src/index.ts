@@ -48,7 +48,7 @@ let app: App | UserError;
 try {
   const config = readConfig(process.env);
   const session = new Session(httpsPost(config.host), keychain(config.host), join(homedir(), '.glassix-mcp', `${config.host}.lock`));
-  app = { config, session, signIn: new SignIn(config, session, pickFamily), glassix: new Glassix(httpsSend(config.host), session, Date.now, process.env.GLASSIX_FILES_FOLDER) };
+  app = { config, session, signIn: new SignIn(config, session, pickFamily), glassix: new Glassix(httpsSend(config.host), session, Date.now, setting(process.env, 'GLASSIX_FILES_FOLDER')) };
 } catch (error) {
   app = error instanceof UserError ? error : new UserError('The Glassix MCP connector could not start.');
   // The app that started the server keeps this in its log. The message names a setting and holds nothing of its value.
