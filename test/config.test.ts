@@ -33,3 +33,10 @@ test('a base domain that is not a plain host name is refused', () => {
     assert.throws(() => readConfig({ GLASSIX_WORKSPACE: 'acme', GLASSIX_BASE_DOMAIN: baseDomain }), UserError, baseDomain);
   }
 });
+
+test('the export folder is read, and a placeholder that an extension leaves for an empty setting is no setting', () => {
+  assert.equal(readConfig({ GLASSIX_WORKSPACE: 'acme', GLASSIX_EXPORT_FOLDER: ' /Users/dana/Exports ' }).exportFolder, '/Users/dana/Exports');
+  for (const empty of [undefined, '', '  ', '${user_config.export_folder}', '${anything}']) {
+    assert.equal('exportFolder' in readConfig({ GLASSIX_WORKSPACE: 'acme', GLASSIX_EXPORT_FOLDER: empty }), false, String(empty));
+  }
+});
