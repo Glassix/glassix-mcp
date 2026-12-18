@@ -218,10 +218,10 @@ export const READ_TOOLS: ReadTool[] = [
       const owners = ownerIds ? [...new Set(await Promise.all(ownerIds.map((owner) => (GUID.test(owner) ? owner.toLowerCase() : glassix.myId()))))] : undefined;
       const filters = { ...given, ...(owners ? { ownerIds: owners } : {}), ...(phone ? { phoneNumber: phone } : {}) };
       const body = { ...filters, ...(since ? { since: utc(since).toISOString() } : {}), ...(until ? { until: utc(until, true).toISOString() } : {}), sortOrder, page };
-      // On some departments Glassix answers a search by state and date together with an error, every time. "Try again later" would never help, so the way around is said.
+      // On some departments Glassix answers a search by state with an error every time, unless the time frame is recent: its index holds old conversations in that state that it can no longer read. "Try again later" would never help, so the way around is said.
       const stuck = (error: unknown): never => {
-        throw error instanceof UserError && error.code === 'unexpected' && /HTTP 5\d\d/.test(error.message) && given.states?.length && (since || until)
-          ? new UserError(`${error.message.replace(/ Try again later\.$/, '')} Glassix fails on some searches that give states and dates together. If it fails again, search with the states alone and read each conversation's opened time, or with the dates alone and read its state.`, error.code)
+        throw error instanceof UserError && error.code === 'unexpected' && /HTTP 5\d\d/.test(error.message) && given.states?.length
+          ? new UserError(`${error.message.replace(/ Try again later\.$/, '')} Glassix fails on some searches by state over a long time frame. If it fails again, give since as a recent time, such as a month back, or search without states and read each conversation's state. my_inbox lists the conversations that are open now without a search.`, error.code)
           : error;
       };
       const { answers, notes } = await glassix.each(departments, (from) => expected(glassix.call(from, { method: 'POST', path: 'search/tickets', body }).catch(stuck), hasTickets));
