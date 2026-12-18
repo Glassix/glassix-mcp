@@ -27,7 +27,7 @@ export const MAX_EXPORT_BYTES = 50 * 1024 * 1024;
 // Glassix gives itself 30 seconds to make a PDF. The rest is for sending it.
 const EXPORT_TIMEOUT_MS = 90_000;
 const MAX_TRIES = 100;
-const OFF = 'Exporting is off: the connector has no folder to save files in. To turn it on, the user adds the setting GLASSIX_EXPORT_FOLDER, the full path of an existing folder on this computer, to the connector\'s settings in the app\'s MCP configuration, and restarts the app. Nothing was exported.';
+const OFF = 'Exporting is off: the connector has no folder to save files in. To turn it on, the user chooses a folder for exported conversations in the Glassix extension\'s settings in Claude Desktop, or adds the setting GLASSIX_EXPORT_FOLDER, the full path of an existing folder on this computer, to the connector\'s settings in the app\'s MCP configuration, and restarts the app. Nothing was exported.';
 
 // The kinds, as Glassix makes them.
 const KINDS = {

@@ -2,27 +2,66 @@
 
 An MCP server that lets an AI assistant, such as Claude, work with your Glassix conversations. It runs on your own computer, and you sign in through the browser with your normal Glassix login.
 
-Status: work in progress. It signs you in and reads conversations, your inbox, contacts, users, tags, canned replies, a department's channels and field names, and your own status. It changes conversations: it opens one, sends a message, adds a note, assigns, sets the state, the tags, the fields and the summary, and moves one to another of your departments. It also sets your own status and sends an SMS or WhatsApp text without a conversation. It saves a conversation as a PDF or HTML file, when you name a folder for it. It is not on npm yet, so for now it is built from this repository.
+Status: work in progress. It signs you in and reads conversations, your inbox, contacts, users, tags, canned replies, a department's channels and field names, and your own status. It changes conversations: it opens one, sends a message, adds a note, assigns, sets the state, the tags, the fields and the summary, and moves one to another of your departments. It also sets your own status and sends an SMS or WhatsApp text without a conversation. It saves a conversation as a PDF or HTML file, when you name a folder for it.
 
 ## What you need
 
-- Node.js 22 or later.
+- Claude Desktop on macOS or Windows, for the extension. For npm, or to build it yourself: Node.js 22 or later.
 - A Glassix workspace where an admin has turned on **Enable the Glassix MCP connector** in the workspace's Security settings. It is off by default.
 
 The connector never takes a Glassix API key or secret, and has no setting for one. The browser sign-in is the only way in.
 
-## Build
+## Install it in Claude Desktop, as an extension
+
+The extension holds everything it needs, and Claude Desktop runs it with its own Node.js. It is built for macOS (Apple silicon and Intel) and Windows (x64 and Arm).
+
+1. Download `glassix-mcp-<version>.mcpb` from the [latest release](https://github.com/Glassix/glassix-mcp/releases/latest). Beside it, `glassix-mcp-<version>.mcpb.sha256` holds its SHA-256, if you want to check the download.
+2. Open the file with Claude Desktop: double-click it, or drag it onto Claude Desktop's Settings, Extensions page.
+3. Claude Desktop shows what the extension is and which tools it has. Choose to install it.
+4. Enter your **Workspace name**: the first part of your Glassix address (`your-workspace` in `your-workspace.glassix.com`). Leave **Base domain (advanced)** as `glassix.com`.
+   To save conversations as PDF or HTML files, also choose a **Folder for exported conversations**: a folder of its own. Left empty, exporting stays off.
+5. Turn the extension on, and ask Claude to sign in to Glassix.
+
+## Install it from npm
+
+The package is [`glassix-mcp`](https://www.npmjs.com/package/glassix-mcp). Each version is published from this repository by a GitHub workflow, and npm shows its provenance: the commit and the workflow run that built it.
+
+### Claude Desktop
+
+Open Settings, Developer, Edit Config, and add the server to `claude_desktop_config.json`, with your own workspace name:
+
+```json
+{
+  "mcpServers": {
+    "glassix": {
+      "command": "npx",
+      "args": ["-y", "glassix-mcp@0.7.0"],
+      "env": { "GLASSIX_WORKSPACE": "your-workspace" }
+    }
+  }
+}
+```
+
+Restart Claude Desktop. If it cannot start `npx` on Windows, use `"command": "cmd"` and `"args": ["/c", "npx", "-y", "glassix-mcp@0.7.0"]`.
+
+### Claude Code
+
+```
+claude mcp add glassix --env GLASSIX_WORKSPACE=your-workspace -- npx -y glassix-mcp@0.7.0
+```
+
+This adds it for the project you are in. Add `--scope user` to have it in every project.
+
+The version is written out (`@0.7.0`), so that a new version runs only when you choose it. See [Updating](#updating).
+
+## Build it from this repository
 
 ```
 npm ci
 npm run build
 ```
 
-The server is then `dist/src/index.js`.
-
-## Add it to Claude Desktop
-
-Open Settings, Developer, Edit Config, and add the server to `claude_desktop_config.json`. Use your own workspace name and the full path to this folder:
+The server is then `dist/src/index.js`. Add it to Claude Desktop's `claude_desktop_config.json` with the full path to this folder:
 
 ```json
 {
@@ -36,21 +75,17 @@ Open Settings, Developer, Edit Config, and add the server to `claude_desktop_con
 }
 ```
 
-On Windows, write the path with forward slashes, such as `C:/Users/you/glassix-mcp/dist/src/index.js`: a single backslash is not valid in this file.
+On Windows, write the path with forward slashes, such as `C:/Users/you/glassix-mcp/dist/src/index.js`: a single backslash is not valid in this file. Restart Claude Desktop.
 
-Restart Claude Desktop.
-
-## Add it to Claude Code
+For Claude Code:
 
 ```
 claude mcp add glassix --env GLASSIX_WORKSPACE=your-workspace -- node /full/path/to/glassix-mcp/dist/src/index.js
 ```
 
-This adds it for the project you are in. Add `--scope user` to have it in every project.
-
 ## Settings
 
-They are environment variables that the MCP client passes to the server. No tool can change them, so nothing in a conversation can change where the server sends requests or where it writes a file.
+The extension asks for them when you install it, and passes them on. Otherwise they are environment variables that the MCP client passes to the server, as in the examples above. No tool can change them, so nothing in a conversation can change where the server sends requests or where it writes a file.
 
 | Setting | Meaning |
 |---|---|
@@ -210,17 +245,23 @@ No token is ever written to a file or a log, and no tool returns one.
 
 ## Updating
 
-```
-git pull
-npm ci
-npm run build
-```
+- **Extension**: download the new `.mcpb` from the [latest release](https://github.com/Glassix/glassix-mcp/releases/latest) and open it with Claude Desktop, as when you installed it.
+- **npm**: change the version in your configuration, such as `glassix-mcp@0.7.0`, to the new one, and restart the app. The [releases](https://github.com/Glassix/glassix-mcp/releases) list the versions and what changed.
+- **From this repository**:
 
-Then restart the app that runs the server.
+  ```
+  git pull
+  npm ci
+  npm run build
+  ```
+
+  Then restart the app that runs the server.
+
+Your sign-in is kept in the keychain, so it lasts through an update.
 
 ## When something does not work
 
-- A tool answers "Set GLASSIX_WORKSPACE…" or "GLASSIX_BASE_DOMAIN must be…": the setting is in the `env` part of the app's MCP configuration. The same line is in the app's log of the server.
+- A tool answers "Set GLASSIX_WORKSPACE…" or "GLASSIX_BASE_DOMAIN must be…": for the extension, the settings are on Claude Desktop's Settings, Extensions page; otherwise they are in the `env` part of the app's MCP configuration. The same line is in the app's log of the server.
 - A tool answers that you are in too many departments: name the department in your request, by its name or its id.
 - A tool answers that several departments have that name: it lists them with their ids. Tell the assistant which one you mean.
 - Creating a conversation is refused with "No phone number … was found": the department has no number of its own on that channel. "List channels" shows what it has.
@@ -237,3 +278,31 @@ npm test
 ```
 
 Builds the project and runs the unit tests. They need no network and no Glassix account.
+
+```
+npm run smoke
+```
+
+Starts the built server as an MCP client would, lists its tools and asks "who am I", which reads the keychain. It sends nothing to Glassix.
+
+```
+npm run bundle
+```
+
+Builds the Claude Desktop extension, `build/glassix-mcp-<version>.mcpb`, and prints its SHA-256. The same commit gives the same file on any computer with the same Node.js major version. It holds the server, its production dependencies from `package-lock.json`, and the keychain module's binaries for macOS (arm64, x64) and Windows (x64, arm64), each checked against the lockfile's hash. To check the manifest and the file with the official tool:
+
+```
+npx @anthropic-ai/mcpb@2.1.2 validate manifest.json
+npx @anthropic-ai/mcpb@2.1.2 info build/glassix-mcp-0.7.0.mcpb
+```
+
+### Releasing
+
+1. Give the new version to `package.json`, `manifest.json` and the server's name in `src/index.ts`; the tests check that the three agree. Change it also in the examples in this README.
+2. Push a tag such as `v0.7.0` on that commit. The **Publish to npm** workflow runs the tests and stages the version on npm through trusted publishing. No npm token is stored anywhere.
+3. An owner of the package approves the staged version on npmjs.com, with two-factor authentication. Then it is live.
+4. Publish a GitHub release for the tag. The **Claude Desktop extension** workflow checks the extension on Windows and macOS and attaches it, with its SHA-256, to the release.
+
+## Licence
+
+Copyright 2026 Glassix. Licensed under the [Apache License, Version 2.0](LICENSE).
