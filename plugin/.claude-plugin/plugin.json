@@ -18,6 +18,7 @@
     "sms",
     "mcp"
   ],
+  "icon": "./.claude-plugin/icon.png",
   "documentationUrl": "https://github.com/Glassix/glassix-mcp#readme",
   "supportUrl": "https://github.com/Glassix/glassix-mcp/issues",
   "privacyPolicyUrl": "https://www.glassix.com/privacy-policy",
