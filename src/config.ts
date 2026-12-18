@@ -7,6 +7,8 @@ export interface Config {
   // The workspace's host name, such as acme.glassix.com. Every request goes to https on this host and nowhere else.
   host: string;
   isDefaultDomain: boolean;
+  // The folder that export_conversation writes its files into, as the user wrote it. Left out, exporting is off. It is checked when a file is written.
+  exportFolder?: string;
 }
 
 // An error whose message is written for the user and is safe to show in the conversation.
@@ -32,5 +34,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     throw new UserError(`GLASSIX_BASE_DOMAIN must be a plain host name such as ${DEFAULT_BASE_DOMAIN}, with no https://, port or path.`);
   }
 
-  return { workspace, host, isDefaultDomain: baseDomain === DEFAULT_BASE_DOMAIN };
+  const exportFolder = (env.GLASSIX_EXPORT_FOLDER ?? '').trim();
+
+  return { workspace, host, isDefaultDomain: baseDomain === DEFAULT_BASE_DOMAIN, ...(exportFolder ? { exportFolder } : {}) };
 }

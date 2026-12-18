@@ -2,7 +2,7 @@
 
 An MCP server that lets an AI assistant, such as Claude, work with your Glassix conversations. It runs on your own computer, and you sign in through the browser with your normal Glassix login.
 
-Status: work in progress. It signs you in and reads conversations, your inbox, contacts, users, tags, canned replies, a department's channels and field names, and your own status. It changes conversations: it opens one, sends a message, adds a note, assigns, sets the state, the tags, the fields and the summary. It also sets your own status and sends an SMS or WhatsApp text without a conversation. It is not on npm yet, so for now it is built from this repository.
+Status: work in progress. It signs you in and reads conversations, your inbox, contacts, users, tags, canned replies, a department's channels and field names, and your own status. It changes conversations: it opens one, sends a message, adds a note, assigns, sets the state, the tags, the fields and the summary, and moves one to another of your departments. It also sets your own status and sends an SMS or WhatsApp text without a conversation. It saves a conversation as a PDF or HTML file, when you name a folder for it. It is not on npm yet, so for now it is built from this repository.
 
 ## What you need
 
@@ -50,12 +50,13 @@ This adds it for the project you are in. Add `--scope user` to have it in every 
 
 ## Settings
 
-Both are environment variables that the MCP client passes to the server. No tool can change them, so nothing in a conversation can change where the server sends requests.
+They are environment variables that the MCP client passes to the server. No tool can change them, so nothing in a conversation can change where the server sends requests or where it writes a file.
 
 | Setting | Meaning |
 |---|---|
 | `GLASSIX_WORKSPACE` | Required. Your workspace name: the first part of your Glassix address (`your-workspace` in `your-workspace.glassix.com`). 4 to 20 letters, digits or hyphens. |
 | `GLASSIX_BASE_DOMAIN` | Optional. Replaces `glassix.com` with another plain host name. Requests always go over https. When it is set, the sign-in message names the host, so you can see that the sign-in is not at glassix.com. |
+| `GLASSIX_EXPORT_FOLDER` | Optional. The full path of an existing folder, such as `C:/Users/you/Documents/Glassix exports`, where "export conversation" saves its files. Without it, exporting is off. Give the exports a folder of their own: the connector refuses to save into a folder it reads files from to send them. |
 
 ## Signing in
 
@@ -97,6 +98,13 @@ These tools change something in Glassix:
 | Set summary (`set_summary`) | Writes the conversation's summary. |
 | Set my status (`set_my_status`) | Sets your own status: Online, Offline or a break. |
 | Send message without a conversation (`send_message_without_conversation`) | Sends one SMS or WhatsApp text to one phone number, from a number or SMS sender name of the department that "list channels" shows. On WhatsApp it can carry files given as links. |
+| Move conversation (`move_conversation`) | Moves a conversation to another of your departments, in the same company. Glassix makes a new conversation there, with a new id, and closes the old one. |
+
+This tool changes nothing in Glassix, and writes a file on your computer:
+
+| Tool | What it does |
+|---|---|
+| Export conversation (`export_conversation`) | Saves a conversation as a PDF or an HTML file in the folder that `GLASSIX_EXPORT_FOLDER` names, with its messages and, if you ask, its internal notes. |
 
 Every tool works through the documented [Glassix public API](https://docs.glassix.com), as you: it sees and changes what your user may, and nothing else. A user with the read-only role can read and cannot change.
 
@@ -117,7 +125,16 @@ Every tool works through the documented [Glassix public API](https://docs.glassi
 - A numbered field that the department turned off is not written, because its agents would never see the value. It can still be cleared.
 - Setting your status with no department sets it in every department you are in, up to 20. Do Not Disturb stays as it was unless you say otherwise.
 - A file is sent as an https link, at most 5 in a message. Glassix downloads the file and attaches it. The server opens no link and reads no file from your computer: it passes the link to Glassix inside the request, and to no other place. A link must be on a public host name and need no sign-in; a link with a user name, a port, an address made of numbers or a name inside a network is refused. Glassix sends the message without a file that it could not download, that is too large, or whose kind the department does not allow, and reports no error, so the tool counts what was attached and says when a file is missing.
-- A file on your computer, buttons and message templates cannot be sent, and a conversation cannot be moved to another department or deleted.
+- Moving a conversation to another department makes a new conversation there, with a new id, and closes the old one, which stays in its department. The messages, notes, files, customers, tags, numbered fields and summary are copied. The new conversation goes to an agent who is available in the new department, not to its owner, and when nobody is available there Glassix refuses the move. The new department may send the customer its greeting, so a move counts as a message to a person. Tags and fields are copied as they are, though the new department may not list those tags or may use a field's number for something else: the answer says so, and names the old and the new conversation. A conversation is moved only to a department you are in, and only between departments of one company. A closed conversation cannot be moved. Moving a conversation to the department it is in is answered as already so.
+- A file on your computer, buttons and message templates cannot be sent, and a conversation cannot be deleted.
+
+### Export
+
+- "Export conversation" is off until you set `GLASSIX_EXPORT_FOLDER`. It writes only into that folder, under a name it makes from the workspace, the conversation's id and the time, such as `glassix-acme-1761523-20261218-093000.pdf`. It never replaces a file: a name that is taken gets a number. No name, folder or path comes from a conversation or from the assistant.
+- The assistant is told that the file was made, its kind, size and place, and nothing of its content: it cannot read the file.
+- The file holds the whole conversation, with the customers' names, numbers and messages. Notes are left out unless you ask for them. Share the file with care.
+- An HTML file holds the customers' own html, mail included. The connector puts a rule at its start that lets a browser run nothing in it, send nothing, open no other page and load nothing from elsewhere. Pictures are left out unless you ask for them: in HTML they are links to Glassix that work for 7 days and open for anyone who has the file. In a PDF they are part of the file.
+- Glassix takes up to 30 seconds to make a PDF, so a very long conversation can fail. A file larger than 50 MB is refused. An answer that is not a PDF or an HTML page is an error, and nothing is saved. Glassix writes each PDF download into the department's audit log.
 
 ### Departments
 
@@ -152,6 +169,7 @@ Glassix limits how many requests a user can send to each kind of request per min
 |---|---|---|
 | The sign-in (a refresh token) and the kind of network address it was made over (IPv4 or IPv6) | The operating system's keychain: Windows Credential Manager, macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). One entry per workspace address, under the service name `glassix-mcp`. On Linux without a Secret Service it goes to the kernel keyring, which is emptied when you log out. | Until you sign out, or until the server next uses it and Glassix answers that it has ended |
 | Access tokens for the Glassix API | The server's memory only | Up to 3 hours, or until the server stops |
+| A conversation you export, as a PDF or HTML file | The folder that `GLASSIX_EXPORT_FOLDER` names, on disk | Until you delete it |
 | Lists of users, tags, canned replies, channels and field names, the department each conversation was seen in, and for the last hour the time of each message sent to a person with a fingerprint of its text (not the text) | The server's memory only | 1 to 10 minutes for the lists, one hour for the sent messages, until the server stops for the departments. The lists and the departments are dropped when another sign-in is saved. |
 | A lock file, `.glassix-mcp/<workspace address>.lock` in your home folder | Disk. It holds a random id and nothing else. | While a request to the Glassix sign-in service is running. If the server is killed in that moment the file stays until the next request. The folder itself stays. |
 
@@ -186,6 +204,8 @@ Then restart the app that runs the server.
 - A message without a conversation is refused with "The message was not sent": the reason beside it comes from the channel's provider, a balance that ran out for example.
 - A tool answers that the workspace cannot list its channels or its field names yet: your workspace's Glassix does not have that list yet. Tell the assistant the number to send from, or what a field holds.
 - A tool answers "Not signed in": ask the assistant to sign in. A sign-in also ends when your network changes.
+- A move is refused with "No agent is available": Glassix gives a moved conversation to an available agent of the new department, and none was online. A move is refused with "not in the same company": Glassix moves conversations only between departments of one company.
+- "Export conversation" answers that exporting is off: set `GLASSIX_EXPORT_FOLDER` to the full path of an existing folder and restart the app.
 
 ## Development
 
