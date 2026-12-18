@@ -1,6 +1,8 @@
 // The Claude Desktop extension's manifest and the npm package must agree with the server they carry.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { DEFAULT_BASE_DOMAIN, readConfig, setting } from '../src/config.js';
 import { EXPORT_TOOL } from '../src/export.js';
@@ -98,4 +100,47 @@ test('the package publishes in public, with provenance, from this repository', (
   assert.equal(pkg.repository.url, 'git+https://github.com/Glassix/glassix-mcp.git');
   assert.equal(manifest.repository.url, 'https://github.com/Glassix/glassix-mcp');
   assert.match(pkg.scripts.prepack, /clean.*tsc/);
+});
+
+// The Claude plugin (plugin/) starts the published package, and the repository is its marketplace (.claude-plugin/).
+const plugin = JSON.parse(text('plugin/.claude-plugin/plugin.json'));
+const marketplace = JSON.parse(text('.claude-plugin/marketplace.json'));
+
+test('the plugin starts this version of the package with npx, pinned, and with no shell around it', () => {
+  assert.equal(plugin.version, pkg.version);
+  assert.deepEqual(Object.keys(plugin.mcpServers), ['glassix']);
+  assert.deepEqual(plugin.mcpServers.glassix, {
+    command: 'npx',
+    args: ['-y', `${pkg.name}@${pkg.version}`],
+    env: manifest.server.mcp_config.env,
+  });
+});
+
+test('the plugin asks for the same settings as the extension, and for no secret', () => {
+  assert.deepEqual(Object.keys(plugin.userConfig), Object.keys(manifest.user_config));
+  for (const [key, option] of Object.entries<Record<string, unknown>>(plugin.userConfig)) {
+    const { type, title, description, required, default: fallback } = manifest.user_config[key];
+    assert.deepEqual(option, { type, title, description, required, ...(fallback === undefined ? {} : { default: fallback }) }, key);
+  }
+});
+
+test('the plugin has the package\'s licence, the privacy policy, and links only to glassix.com and this repository', () => {
+  assert.equal(plugin.license, pkg.license);
+  assert.equal(plugin.privacyPolicyUrl, manifest.privacy_policies[0]);
+  const urls = [plugin.homepage, plugin.repository, plugin.documentationUrl, plugin.supportUrl, plugin.privacyPolicyUrl, plugin.author.url, marketplace.owner.url];
+  for (const url of urls) assert.match(url, /^https:\/\/(?:www\.glassix\.com(?:\/|$)|github\.com\/Glassix\/glassix-mcp(?:[/#]|$))/, url);
+});
+
+test('the marketplace lists the plugin from its folder, under the plugin\'s own name', () => {
+  assert.equal(marketplace.name, 'glassix');
+  assert.deepEqual(marketplace.plugins.map((entry: { name: string; source: string }) => [entry.name, entry.source]), [[plugin.name, './plugin']]);
+  assert.equal(marketplace.plugins[0].version, undefined, 'the version comes from plugin.json only');
+});
+
+test('the plugin folder holds only its manifest, its icon and a README of at least 40 words outside code', () => {
+  const folder = new URL('../../plugin/', import.meta.url);
+  const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name).slice(fileURLToPath(folder).length).replaceAll('\\', '/'));
+  assert.deepEqual(files.filter((file) => file !== '.claude-plugin/icon.png').sort(), ['.claude-plugin/plugin.json', 'README.md']);
+  const readme = text('plugin/README.md').replace(/```[\s\S]*?```/g, '');
+  assert.ok(readme.split(/\s+/).filter(Boolean).length >= 40);
 });

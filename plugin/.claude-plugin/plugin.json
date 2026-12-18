@@ -1,0 +1,68 @@
+{
+  "name": "glassix",
+  "displayName": "Glassix",
+  "version": "0.7.0",
+  "description": "Work with your Glassix conversations: read them, answer customers, assign, tag, move and export them. Runs on your computer; you sign in through the browser with your Glassix login.",
+  "author": {
+    "name": "Glassix",
+    "url": "https://www.glassix.com"
+  },
+  "homepage": "https://github.com/Glassix/glassix-mcp",
+  "repository": "https://github.com/Glassix/glassix-mcp",
+  "license": "Apache-2.0",
+  "keywords": [
+    "glassix",
+    "customer service",
+    "conversations",
+    "whatsapp",
+    "sms",
+    "mcp"
+  ],
+  "documentationUrl": "https://github.com/Glassix/glassix-mcp#readme",
+  "supportUrl": "https://github.com/Glassix/glassix-mcp/issues",
+  "privacyPolicyUrl": "https://www.glassix.com/privacy-policy",
+  "userConfig": {
+    "workspace": {
+      "type": "string",
+      "title": "Workspace name",
+      "description": "The first part of your Glassix address: your-workspace in your-workspace.glassix.com. 4 to 20 letters, digits or hyphens.",
+      "required": true
+    },
+    "base_domain": {
+      "type": "string",
+      "title": "Base domain (advanced)",
+      "description": "Leave it as glassix.com unless Glassix told you to change it. A plain host name, with no https://, port or path.",
+      "required": false,
+      "default": "glassix.com"
+    },
+    "export_folder": {
+      "type": "directory",
+      "title": "Folder for exported conversations",
+      "description": "Optional. A folder where Glassix conversations you export are saved as PDF or HTML files. Leave it empty to keep exporting off. Give it a folder of its own.",
+      "required": false,
+      "default": ""
+    },
+    "files_folder": {
+      "type": "directory",
+      "title": "Folder of files you can send",
+      "description": "Optional. The one folder whose files Glassix may send to customers. Leave it empty to keep sending files from this computer off. Not the export folder.",
+      "required": false,
+      "default": ""
+    }
+  },
+  "mcpServers": {
+    "glassix": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "glassix-mcp@0.7.0"
+      ],
+      "env": {
+        "GLASSIX_WORKSPACE": "${user_config.workspace}",
+        "GLASSIX_BASE_DOMAIN": "${user_config.base_domain}",
+        "GLASSIX_EXPORT_FOLDER": "${user_config.export_folder}",
+        "GLASSIX_FILES_FOLDER": "${user_config.files_folder}"
+      }
+    }
+  }
+}
