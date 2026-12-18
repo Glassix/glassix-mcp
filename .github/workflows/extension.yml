@@ -1,0 +1,73 @@
+# Builds the Claude Desktop extension (.mcpb) and checks it on every platform it supports. When a GitHub release is
+# published, it attaches the extension and its SHA-256 to the release. It never runs on a push.
+name: Claude Desktop extension
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows x64 and arm64, macOS arm64 and x64.
+        runner: [windows-2025, windows-11-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run bundle
+      - name: The official MCP Bundle tool accepts the manifest and unpacks the extension
+        shell: bash
+        run: |
+          npx --yes @anthropic-ai/mcpb@2.1.2 validate manifest.json
+          npx --yes @anthropic-ai/mcpb@2.1.2 unpack build/glassix-mcp-*.mcpb "$RUNNER_TEMP/extension"
+      - name: The unpacked server starts, lists its tools and reads the keychain
+        shell: bash
+        run: node scripts/smoke.mjs node "$RUNNER_TEMP/extension/dist/src/index.js"
+      - name: SHA-256, to compare between platforms
+        shell: bash
+        run: node -e "const f=require('fs').readdirSync('build').find((n)=>n.endsWith('.mcpb'));console.log(f, require('crypto').createHash('sha256').update(require('fs').readFileSync('build/'+f)).digest('hex'))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  attach:
+    needs: check
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      # To add files to the release. Only the last step gets the token.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: The release's tag names the package's version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: test "$TAG" = "v$(node -p "require('./package.json').version")"
+      - run: npm ci --ignore-scripts
+      - run: npm run bundle
+      - name: Attach the extension and its SHA-256 to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cd build
+          file="glassix-mcp-${TAG#v}.mcpb"
+          sha256sum "$file" > "$file.sha256"
+          gh release upload "$TAG" "$file" "$file.sha256" --repo "$GITHUB_REPOSITORY"

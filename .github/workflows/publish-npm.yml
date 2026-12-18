@@ -1,0 +1,70 @@
+# Publishes @glassix/mcp to npm through trusted publishing (OIDC): no npm token is stored anywhere.
+#
+# It runs only when someone means it to:
+# - a pushed version tag such as v0.5.0 stages the version on npm. It goes live only when an owner of the package
+#   approves it on npmjs.com, with two-factor authentication;
+# - a manual run checks everything and publishes nothing (npm publish --dry-run).
+# Every run first runs the tests and starts the packed package.
+name: Publish to npm
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: The tag names the package's version
+        if: github.event_name == 'push'
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - name: The packed package starts with npx and lists its tools
+        run: |
+          npm pack
+          node scripts/smoke.mjs npx --yes "./glassix-mcp-$(node -p "require('./package.json').version").tgz"
+      - name: Dry run of the publish
+        if: github.event_name == 'workflow_dispatch'
+        run: npm publish --dry-run
+
+  publish:
+    needs: check
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    # A GitHub environment, so that the repository can require an approval here too, and npm's trusted publisher can name it.
+    environment: npm
+    permissions:
+      contents: read
+      # The OIDC token that npm exchanges for a short-lived publish token, and that signs the provenance statement.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # Staged publishing needs npm 11.15.0 or later; the exact version is pinned.
+      - run: npm install --global npm@11.21.3
+      - run: npm ci --ignore-scripts
+      # prepack builds the package afresh. Access and provenance come from publishConfig in package.json.
+      - run: npm stage publish --access public

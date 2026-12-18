@@ -1,0 +1,69 @@
+// The Claude Desktop extension's manifest and the npm package must agree with the server they carry.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { DEFAULT_BASE_DOMAIN, readConfig } from '../src/config.js';
+import { READ_TOOLS } from '../src/tools.js';
+import { WRITE_TOOLS } from '../src/writes.js';
+
+// The tests run from dist/test, two folders below the repository.
+const text = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+
+const manifestText = text('manifest.json');
+const manifest = JSON.parse(manifestText);
+const pkg = JSON.parse(text('package.json'));
+const index = text('src/index.ts');
+
+test('the manifest, the package and the server have one version', () => {
+  assert.equal(manifest.version, pkg.version);
+  assert.match(index, new RegExp(`name: 'glassix-mcp', title: '[^']+', version: '${pkg.version.replaceAll('.', '\\.')}'`));
+});
+
+test('the manifest names every tool the server registers, and no other', () => {
+  const accountTools = [...index.matchAll(/registerTool\(\s*'([a-z_]+)'/g)].map((match) => match[1]);
+  const registered = [...accountTools, ...READ_TOOLS.map((tool) => tool.name), ...WRITE_TOOLS.map((tool) => tool.name)];
+
+  assert.deepEqual(accountTools, ['sign_in', 'who_am_i', 'sign_out']);
+  assert.deepEqual(manifest.tools.map((tool: { name: string }) => tool.name).sort(), registered.sort());
+});
+
+test('the extension starts the built server that the package also runs', () => {
+  assert.equal(manifest.server.type, 'node');
+  assert.equal(manifest.server.entry_point, pkg.bin['glassix-mcp']);
+  assert.deepEqual(manifest.server.mcp_config.args, [`\${__dirname}/${pkg.bin['glassix-mcp']}`]);
+  assert.deepEqual(pkg.files, ['dist/src']);
+});
+
+test('the extension asks for the workspace and, as an option, the base domain, and asks for no secret', () => {
+  assert.deepEqual(manifest.server.mcp_config.env, {
+    GLASSIX_WORKSPACE: '${user_config.workspace}',
+    GLASSIX_BASE_DOMAIN: '${user_config.base_domain}',
+  });
+  assert.deepEqual(Object.keys(manifest.user_config), ['workspace', 'base_domain']);
+  assert.equal(manifest.user_config.workspace.required, true);
+  assert.equal(manifest.user_config.workspace.default, undefined);
+  // An optional setting with no default would reach the server as the text "${user_config.base_domain}".
+  assert.equal(manifest.user_config.base_domain.required, false);
+  assert.equal(manifest.user_config.base_domain.default, DEFAULT_BASE_DOMAIN);
+  assert.equal(readConfig({ GLASSIX_WORKSPACE: 'acme', GLASSIX_BASE_DOMAIN: manifest.user_config.base_domain.default }).isDefaultDomain, true);
+
+  for (const option of Object.values<{ type: string; sensitive?: boolean }>(manifest.user_config)) {
+    assert.equal(option.type, 'string');
+    assert.notEqual(option.sensitive, true);
+  }
+});
+
+test('the manifest names no host but glassix.com and the repository on github.com', () => {
+  const hosts = new Set(manifestText.toLowerCase().match(/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|app|local|internal|test)\b/g));
+
+  assert.deepEqual([...hosts].filter((host) => host !== 'glassix.com' && !host.endsWith('.glassix.com') && host !== 'github.com'), []);
+  assert.doesNotMatch(manifestText, /localhost|127\.0\.0\.1|:\d{2,5}\b/);
+});
+
+test('the package publishes in public, with provenance, from this repository', () => {
+  assert.equal(pkg.private, undefined);
+  assert.deepEqual(pkg.publishConfig, { access: 'public', provenance: true });
+  assert.equal(pkg.repository.url, 'git+https://github.com/Glassix/glassix-mcp.git');
+  assert.equal(manifest.repository.url, 'https://github.com/Glassix/glassix-mcp');
+  assert.match(pkg.scripts.prepack, /clean.*tsc/);
+});
