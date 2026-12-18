@@ -16,7 +16,7 @@
     "type": "git",
     "url": "git+https://github.com/Glassix/glassix-mcp.git"
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "author": "Glassix",
   "type": "module",
   "bin": {

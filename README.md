@@ -279,3 +279,7 @@ npx @anthropic-ai/mcpb@2.1.2 info build/glassix-mcp-0.6.0.mcpb
 2. Push a tag such as `v0.6.0` on that commit. The **Publish to npm** workflow runs the tests and stages the version on npm through trusted publishing. No npm token is stored anywhere.
 3. An owner of the package approves the staged version on npmjs.com, with two-factor authentication. Then it is live.
 4. Publish a GitHub release for the tag. The **Claude Desktop extension** workflow checks the extension on Windows and macOS and attaches it, with its SHA-256, to the release.
+
+## Licence
+
+Copyright 2026 Glassix. Licensed under the [Apache License, Version 2.0](LICENSE).

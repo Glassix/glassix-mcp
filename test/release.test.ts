@@ -79,6 +79,9 @@ test('the manifest links to the Glassix privacy policy', () => {
 test('the package publishes in public, with provenance, from this repository', () => {
   // Unscoped: Glassix's npm account owns no organisation, so it has no scope to publish under.
   assert.equal(pkg.name, 'glassix-mcp');
+  assert.equal(pkg.license, 'Apache-2.0');
+  assert.equal(manifest.license, pkg.license);
+  assert.match(text('LICENSE'), /Apache License\s+Version 2\.0, January 2004/);
   assert.equal(pkg.bin['glassix-mcp'], manifest.server.entry_point);
   assert.equal(pkg.private, undefined);
   assert.deepEqual(pkg.publishConfig, { access: 'public', provenance: true });
