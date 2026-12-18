@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "glassix-mcp",
   "display_name": "Glassix",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Read, search and act on your Glassix conversations. You sign in through your browser with your normal Glassix login.",
   "long_description": "The Glassix MCP connector runs on your own computer and works through the Glassix public API, as you: it sees and changes what your Glassix user may, and nothing else. It never takes an API key or a secret: you sign in through your browser, and the sign-in is kept in your computer's keychain. An admin of your workspace must first turn on **Enable the Glassix MCP connector** in the workspace's Security settings. After installing, ask Claude to sign in to Glassix.",
   "author": {
@@ -25,7 +25,8 @@
       "args": ["${__dirname}/dist/src/index.js"],
       "env": {
         "GLASSIX_WORKSPACE": "${user_config.workspace}",
-        "GLASSIX_BASE_DOMAIN": "${user_config.base_domain}"
+        "GLASSIX_BASE_DOMAIN": "${user_config.base_domain}",
+        "GLASSIX_EXPORT_FOLDER": "${user_config.export_folder}"
       }
     }
   },
@@ -42,6 +43,13 @@
       "description": "Leave it as glassix.com unless Glassix told you to change it. A plain host name, with no https://, port or path.",
       "required": false,
       "default": "glassix.com"
+    },
+    "export_folder": {
+      "type": "directory",
+      "title": "Folder for exported conversations",
+      "description": "Optional. A folder where Glassix conversations you export are saved as PDF or HTML files. Leave it empty to keep exporting off. Give it a folder of its own.",
+      "required": false,
+      "default": ""
     }
   },
   "tools": [
@@ -67,7 +75,9 @@
     { "name": "add_tags", "description": "Adds tags from the department's list to a conversation." },
     { "name": "remove_tag", "description": "Removes one tag from a conversation." },
     { "name": "set_fields", "description": "Changes a conversation's subject and numbered fields." },
+    { "name": "move_conversation", "description": "Moves a conversation to another of your departments in the same company. It gets a new id there, and the old one is closed." },
     { "name": "set_summary", "description": "Writes a conversation's summary." },
+    { "name": "export_conversation", "description": "Saves a conversation as a PDF or HTML file in the folder you set. Changes nothing in Glassix." },
     { "name": "set_my_status", "description": "Sets your own status: Online, Offline or a break." },
     { "name": "send_message_without_conversation", "description": "Sends one SMS or WhatsApp text to one phone number. It cannot be taken back." }
   ],

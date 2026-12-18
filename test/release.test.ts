@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { DEFAULT_BASE_DOMAIN, readConfig } from '../src/config.js';
+import { EXPORT_TOOL } from '../src/export.js';
+import { MOVE_TOOLS } from '../src/move.js';
 import { READ_TOOLS } from '../src/tools.js';
 import { WRITE_TOOLS } from '../src/writes.js';
 
@@ -21,7 +23,7 @@ test('the manifest, the package and the server have one version', () => {
 
 test('the manifest names every tool the server registers, and no other', () => {
   const accountTools = [...index.matchAll(/registerTool\(\s*'([a-z_]+)'/g)].map((match) => match[1]);
-  const registered = [...accountTools, ...READ_TOOLS.map((tool) => tool.name), ...WRITE_TOOLS.map((tool) => tool.name)];
+  const registered = [...accountTools, ...[...READ_TOOLS, ...WRITE_TOOLS, ...MOVE_TOOLS, EXPORT_TOOL].map((tool) => tool.name)];
 
   assert.deepEqual(accountTools, ['sign_in', 'who_am_i', 'sign_out']);
   assert.deepEqual(manifest.tools.map((tool: { name: string }) => tool.name).sort(), registered.sort());
@@ -34,12 +36,13 @@ test('the extension starts the built server that the package also runs', () => {
   assert.deepEqual(pkg.files, ['dist/src']);
 });
 
-test('the extension asks for the workspace and, as an option, the base domain, and asks for no secret', () => {
+test('the extension asks for the workspace and, as options, the base domain and the export folder, and asks for no secret', () => {
   assert.deepEqual(manifest.server.mcp_config.env, {
     GLASSIX_WORKSPACE: '${user_config.workspace}',
     GLASSIX_BASE_DOMAIN: '${user_config.base_domain}',
+    GLASSIX_EXPORT_FOLDER: '${user_config.export_folder}',
   });
-  assert.deepEqual(Object.keys(manifest.user_config), ['workspace', 'base_domain']);
+  assert.deepEqual(Object.keys(manifest.user_config), ['workspace', 'base_domain', 'export_folder']);
   assert.equal(manifest.user_config.workspace.required, true);
   assert.equal(manifest.user_config.workspace.default, undefined);
   // An optional setting with no default would reach the server as the text "${user_config.base_domain}".
@@ -47,8 +50,17 @@ test('the extension asks for the workspace and, as an option, the base domain, a
   assert.equal(manifest.user_config.base_domain.default, DEFAULT_BASE_DOMAIN);
   assert.equal(readConfig({ GLASSIX_WORKSPACE: 'acme', GLASSIX_BASE_DOMAIN: manifest.user_config.base_domain.default }).isDefaultDomain, true);
 
-  for (const option of Object.values<{ type: string; sensitive?: boolean }>(manifest.user_config)) {
-    assert.equal(option.type, 'string');
+  // Exporting stays off unless the user chooses a folder: empty, or left as the placeholder, the setting is not set.
+  assert.equal(manifest.user_config.export_folder.type, 'directory');
+  assert.equal(manifest.user_config.export_folder.required, false);
+  assert.equal(manifest.user_config.export_folder.default, '');
+  for (const value of ['', '${user_config.export_folder}']) {
+    assert.equal(readConfig({ GLASSIX_WORKSPACE: 'acme', GLASSIX_EXPORT_FOLDER: value }).exportFolder, undefined);
+  }
+
+  assert.equal(manifest.user_config.workspace.type, 'string');
+  assert.equal(manifest.user_config.base_domain.type, 'string');
+  for (const option of Object.values<{ sensitive?: boolean }>(manifest.user_config)) {
     assert.notEqual(option.sensitive, true);
   }
 });
