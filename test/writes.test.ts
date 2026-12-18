@@ -182,10 +182,10 @@ test('tags are added together, as the department spells them, and removed one at
   const { glassix, state } = world((request) => ({ status: 200, body: request.method === 'POST' ? ['vip', 'Refund & Return'] : ['vip'] }), { tags: ['vip', 'Refund & Return'], departmentTags: TAGS });
 
   // Glassix would keep "VIP" as a tag of its own, which a search by "vip" does not find.
-  assert.deepEqual(await run(glassix, 'add_tags', { conversationId: 7, tags: ['VIP', ' refund & return ', 'vip'], department: 'Support' }), { done: 'Tags added.', conversationId: 7, department: 'Support', tags: ['vip', 'Refund & Return'] });
+  assert.deepEqual(await run(glassix, 'add_tags', { conversationId: 7, tags: ['VIP', ' refund & return ', 'vip'], department: 'Support' }), { done: 'Tags added. tags lists every tag the conversation has now.', conversationId: 7, department: 'Support', tags: ['vip', 'Refund & Return'] });
   assert.deepEqual(changes(state.requests)[0]!.body, ['vip', 'Refund & Return']);
 
-  assert.deepEqual(await run(glassix, 'remove_tag', { conversationId: 7, tag: 'refund & return', department: 'Support' }), { done: 'Tag removed.', conversationId: 7, department: 'Support', tags: ['vip'] });
+  assert.deepEqual(await run(glassix, 'remove_tag', { conversationId: 7, tag: 'refund & return', department: 'Support' }), { done: 'Tag removed. tags lists every tag the conversation has now.', conversationId: 7, department: 'Support', tags: ['vip'] });
   assert.deepEqual([changes(state.requests)[1]!.method, changes(state.requests)[1]!.path, changes(state.requests)[1]!.body], ['DELETE', '/api/v1.2/tickets/removetag/7?tag=Refund+%26+Return', undefined]);
 
   await assert.rejects(run(glassix, 'add_tags', { conversationId: 7, tags: [] }));
@@ -379,8 +379,95 @@ test('a conversation is given to a user by id or user name, to the signed-in use
 test('a conversation that is in no department is reported as such, whatever the change was', async () => {
   const { glassix, state } = fake([SALES, SUPPORT], (request) => (isRead(request) ? NOT_HERE : OK));
 
-  await assert.rejects(run(glassix, 'assign_conversation', { conversationId: 999, assignee: 'available' }), (error: UserError) => error.code === 'missing' && error.message === 'No conversation 999 was found in your departments.');
+  await assert.rejects(run(glassix, 'assign_conversation', { conversationId: 999, assignee: 'available' }), (error: UserError) => error.code === 'missing' && error.message === 'No conversation 999 was found in your departments. Nothing was changed.');
   assert.deepEqual(sent(state.requests), ['GET tickets/get/999', 'GET tickets/get/999']);
+});
+
+test('a user in very many departments names the department of a change, and is not promised a look through the others', async () => {
+  const many = Array.from({ length: 21 }, (_, index) => ({ id: `${String(index).padStart(8, '0')}-1111-4111-8111-111111111111`, name: `Department ${index}` }));
+  const { glassix, state } = fake(many, () => NOT_HERE);
+
+  await assert.rejects(run(glassix, 'add_note', { conversationId: 7, text: 'Hello' }),
+    (error: UserError) => error.code === 'department_needed' && error.message === 'This user is in 21 departments, too many to look through for one conversation. Name the department it is in, by its name or id: the answer it came from names it, and who_am_i lists the departments. When it is not known, ask the user. Nothing was changed.');
+  await assert.rejects(run(glassix, 'create_conversation', { channel: 'Mail', customer: 'dana@acme.example' }), /This user is in 21 departments\. Name the department to use/);
+  assert.equal(state.requests.length, 0);
+
+  // A conversation that was seen in a department and is gone from it: the next try cannot look elsewhere, so the answer does not say that it will.
+  glassix.remember('conversation 7', many[3]!);
+  await assert.rejects(run(glassix, 'add_note', { conversationId: 7, text: 'Hello' }), (error: UserError) => error.code === 'missing' && error.message === 'No conversation 7 was found in the department Department 3. Nothing was changed. Name the department it is in now.');
+});
+
+test('changes to one conversation go one after another, and to different conversations together', async () => {
+  let running = 0;
+  let most = 0;
+  const order: string[] = [];
+  const { glassix } = fake([SALES], async (request) => {
+    if (isRead(request)) {
+      return { status: 200, body: ticket(Number(pathOf(request).split('/').pop())) };
+    }
+
+    running += 1;
+    most = Math.max(most, running);
+    // The first change takes the longest, so that it would arrive last if they were sent together.
+    await new Promise((resolve) => setTimeout(resolve, order.length === 0 ? 30 : 1));
+    order.push(pathOf(request));
+    running -= 1;
+
+    return OK;
+  });
+
+  await Promise.all([
+    run(glassix, 'set_summary', { conversationId: 7, summary: 'One' }),
+    run(glassix, 'set_summary', { conversationId: 7, summary: 'Two' }),
+    run(glassix, 'set_summary', { conversationId: 7, summary: 'Three' }),
+  ]);
+  assert.equal(most, 1);
+  assert.equal(order.length, 3);
+
+  // A change that fails does not hold up the next one.
+  await assert.rejects(run(glassix, 'set_conversation_state', { conversationId: 7, state: 'Snoozed' }));
+  await run(glassix, 'set_summary', { conversationId: 7, summary: 'Four' });
+
+  most = 0;
+  await Promise.all([8, 9, 10].map((conversationId) => run(glassix, 'set_summary', { conversationId, summary: 'Same time' })));
+  assert.equal(most, 3);
+});
+
+test('a note or a new conversation that is asked for twice within a minute is made once', async () => {
+  let created = 100;
+  const { glassix, state } = fake([SALES], (request) => (pathOf(request) === 'tickets/create' ? { status: 200, body: ticket(created += 1) } : isRead(request) ? { status: 200, body: ticket(7) } : OK));
+  const posts = (): number => state.requests.filter((request) => request.method === 'POST').length;
+
+  await run(glassix, 'add_note', { conversationId: 7, text: 'Call back at ten' });
+  await assert.rejects(run(glassix, 'add_note', { conversationId: 7, text: ' call back  at TEN ' }), (error: UserError) => error.code === 'sent_twice' && /was not added again/.test(error.message));
+  await run(glassix, 'add_note', { conversationId: 7, text: 'Another note' });
+  await run(glassix, 'add_note', { conversationId: 8, text: 'Call back at ten' });
+  assert.equal(posts(), 3);
+
+  const first = await run(glassix, 'create_conversation', { channel: 'Mail', customer: 'dana@acme.example', subject: 'Invoice' });
+  await assert.rejects(run(glassix, 'create_conversation', { channel: 'Mail', customer: 'Dana@Acme.example', subject: 'invoice ' }),
+    (error: UserError) => error.code === 'sent_twice' && error.message === `Conversation ${first.id} was created for this customer with this subject less than a minute ago, so no second one was created. Use that one. To open another conversation with the same customer, wait a minute.`);
+  // Another subject or another customer is another conversation.
+  await run(glassix, 'create_conversation', { channel: 'Mail', customer: 'dana@acme.example', subject: 'Delivery' });
+  await run(glassix, 'create_conversation', { channel: 'Mail', customer: 'noa@acme.example', subject: 'Invoice' });
+  assert.equal(posts(), 6);
+
+  // After a minute the same may be asked again.
+  state.clock += 61_000;
+  await run(glassix, 'add_note', { conversationId: 7, text: 'Call back at ten' });
+  await run(glassix, 'create_conversation', { channel: 'Mail', customer: 'dana@acme.example', subject: 'Invoice' });
+  assert.equal(posts(), 8);
+});
+
+test('a note or a creation that Glassix refused may be asked for again at once', async () => {
+  let isRefusing = true;
+  const { glassix } = fake([SALES], (request) => (isRead(request) ? { status: 200, body: ticket(7) } : isRefusing ? { status: 400, body: { message: 'No.' } } : pathOf(request) === 'tickets/create' ? { status: 200, body: ticket(101) } : OK));
+
+  await assert.rejects(run(glassix, 'add_note', { conversationId: 7, text: 'Hello' }));
+  await assert.rejects(run(glassix, 'create_conversation', { channel: 'Mail', customer: 'dana@acme.example' }));
+  isRefusing = false;
+  await run(glassix, 'add_note', { conversationId: 7, text: 'Hello' });
+  await run(glassix, 'create_conversation', { channel: 'Mail', customer: 'dana@acme.example' });
 });
 
 test('an answer that does not carry the conversation is not taken for it', async () => {
@@ -535,7 +622,7 @@ test('a refused sender that the department does not list is named as the likely 
   const message = { channel: 'SMS', to: '15555550123', text: 'Hello' };
 
   await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: '15555550999' }),
-    (error: UserError) => error.code === 'bad_request' && error.message.endsWith('in order to enable them. Note: 15555550999 is not among the SMS channels that list_channels shows for Sales, which is the likely reason.'));
+    (error: UserError) => error.code === 'bad_request' && error.message.endsWith('in order to enable them. Note from the connector: 15555550999 is not among the SMS channels that list_channels shows for Sales, which is the likely reason.'));
   // A WhatsApp number is not an SMS sender.
   await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: '15555550200' }), /is not among the SMS channels/);
   // A listed sender is not blamed, in any letter case and with a leading +.
@@ -545,16 +632,41 @@ test('a refused sender that the department does not list is named as the likely 
 
   // What a provider answered as a record is given by its words only.
   refusal = { message: 'The message was not sent', serviceProviderError: '{"statusMessage":"Error","data":[{"code":83,"details":"Low client balance."}]}' };
-  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: 'Acme' }), (error: UserError) => error.message === 'Glassix did not accept the request, so nothing was changed. Glassix said: The message was not sent (Low client balance)');
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: 'Acme' }), (error: UserError) => error.message === 'Glassix did not accept the request, so nothing was changed. Glassix said: The message was not sent (the channel\'s provider said: "Low client balance")');
   refusal = { message: 'The message was not sent', serviceProviderError: '{"title":"Unauthorised","detail":"Invalid Token","instance":"0f8fad5b-d9cb-469f-a165-70867728950e"}' };
-  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: 'Acme' }), (error: UserError) => error.message.endsWith('(Unauthorised: Invalid Token)'));
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: 'Acme' }), (error: UserError) => error.message.endsWith('(the channel\'s provider said: "Unauthorised: Invalid Token")'));
   refusal = { message: 'The message was not sent', serviceProviderError: 'Number blocked' };
-  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: 'Acme' }), (error: UserError) => error.message.endsWith('(Number blocked)'));
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: 'Acme' }), (error: UserError) => error.message.endsWith('(the channel\'s provider said: "Number blocked")'));
+
+  // A number is the same number however it is written, and a department with no channel of the kind is not told that the sender is the reason.
+  refusal = { message: 'Invalid sender' };
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, from: 'acme' }), (error: UserError) => error.message.endsWith('Glassix said: Invalid sender'));
+  list = { status: 200, body: { channels: [{ protocolType: 'SMS', identifier: '+1 (555) 555-0100' }] } };
+  const spaced = fake([SALES], (request) => (pathOf(request) === 'protocols/identifiers' ? list : { status: 400, body: refusal })).glassix;
+  await assert.rejects(run(spaced, 'send_message_without_conversation', { ...message, from: '15555550100' }), (error: UserError) => error.message.endsWith('Glassix said: Invalid sender'));
+  list = { status: 200, body: { channels: [{ protocolType: 'Mail', identifier: 'help@acme.example' }] } };
+  const none = fake([SALES], (request) => (pathOf(request) === 'protocols/identifiers' ? list : { status: 400, body: refusal })).glassix;
+  await assert.rejects(run(none, 'send_message_without_conversation', { ...message, from: '15555550100' }),
+    (error: UserError) => error.message.endsWith('Glassix said: Invalid sender. Note from the connector: Sales lists no SMS channel of its own, so 15555550100 is either a number the company shares or not this department\'s.'));
 
   // When the department's list cannot be read, nothing is said about the sender.
   list = { status: 404, body: null };
   const older = fake([SALES], (request) => (pathOf(request) === 'protocols/identifiers' ? list : { status: 400, body: { message: 'Refused.' } }));
   await assert.rejects(run(older.glassix, 'send_message_without_conversation', { ...message, from: '15555550999' }), (error: UserError) => error.message.endsWith('Glassix said: Refused.'));
+});
+
+test('the same text to the same number is sent once in a minute, also when it is asked for five times at once', async () => {
+  const { glassix, state } = fake([SALES], () => ({ status: 200, body: { status: 'Sent' } }));
+  const message = { channel: 'SMS', from: 'Acme', to: '15555550123', text: 'Your order is ready' };
+  const outcomes = await Promise.allSettled(Array.from({ length: 5 }, () => run(glassix, 'send_message_without_conversation', message)));
+
+  assert.deepEqual(outcomes.map((outcome) => outcome.status), ['fulfilled', 'rejected', 'rejected', 'rejected', 'rejected']);
+  assert.equal(state.requests.length, 1);
+  await assert.rejects(run(glassix, 'send_message_without_conversation', { ...message, to: '+1 555 555 0123', text: ' your ORDER  is ready ' }), (error: UserError) => error.code === 'sent_twice');
+  // Another number or another text is another message.
+  await run(glassix, 'send_message_without_conversation', { ...message, to: '15555550124' });
+  await run(glassix, 'send_message_without_conversation', { ...message, text: 'Your order was sent' });
+  assert.equal(state.requests.length, 3);
 });
 
 test('the sender is a number or a short sender name, and nothing else', async () => {
@@ -647,4 +759,22 @@ test('only so many messages go to people in a minute', async () => {
 
   state.clock += 61_000;
   await run(glassix, 'send_message', hello);
+});
+
+test('a field is not written when the department\'s fields could not be read for a passing reason', async () => {
+  let fields: Answer = { status: 429, body: { message: 'Too many requests' } };
+  const { glassix, state } = fake([SALES], (request) => (pathOf(request) === 'tickets/fields' ? fields : isRead(request) ? { status: 200, body: ticket(7) } : OK));
+  const puts = (): number => state.requests.filter((request) => request.method === 'PUT').length;
+
+  await assert.rejects(run(glassix, 'set_fields', { conversationId: 7, field5: 'x' }), (error: UserError) => error.code === 'rate_limited' && error.message.startsWith('The fields of the department Sales could not be read, so nothing was changed: the connector could not check that field5 is in use there.'));
+  fields = { status: 500, body: null };
+  await assert.rejects(run(glassix, 'set_fields', { conversationId: 7, field5: 'x' }), /could not be read, so nothing was changed/);
+  assert.equal(puts(), 0);
+  // The subject and a cleared field need no check, and a Glassix that has no such list, or a role that may not read it, does not stop the change.
+  await run(glassix, 'set_fields', { conversationId: 7, subject: 'New', field5: '' });
+  fields = { status: 404, body: null };
+  await run(glassix, 'set_fields', { conversationId: 7, field5: 'x' });
+  fields = { status: 403, body: null };
+  await run(glassix, 'set_fields', { conversationId: 7, field5: 'y' });
+  assert.equal(puts(), 3);
 });

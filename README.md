@@ -73,7 +73,7 @@ A sign-in lasts 7 days (12 hours for Glassix support staff). It also ends when y
 | Search conversations (`search_conversations`) | Finds conversations by text, phone number, email, owner, state, tags and opening date. 20 per department and page. The owner can be `me`: your own conversations, in any state. |
 | My inbox (`my_inbox`) | Lists the open conversations that are waiting: yours, the unassigned ones, or all. Conversations a bot is handling are in no view, and no total is given. |
 | Get conversation (`get_conversation`) | Reads one conversation with its messages, notes and events, or with the messages and notes only. |
-| List conversations by date (`list_conversations_by_date`) | Lists every conversation of a time frame of up to one month. |
+| List conversations by date (`list_conversations_by_date`) | Lists every conversation of a time frame of up to one calendar month. |
 | Get contact (`get_contact`) | Reads a customer's contact: name, phone numbers, email addresses. |
 | List users (`list_users`) | Lists a department's users with their status, roles and teams, or the ones that hold a text. |
 | List tags (`list_tags`) | Lists a department's tags. |
@@ -105,7 +105,9 @@ Every tool works through the documented [Glassix public API](https://docs.glassi
 - Each tool that changes something is marked as such. An app that goes by these marks, such as Claude, asks you before the tool runs. Read what it is about to send, and to whom. Do not set these tools to run without asking.
 - A message that was sent cannot be taken back.
 - A change is sent once. If the connection breaks before Glassix answers, the tool says that it does not know whether the change was made, and does not send it again. The one exception is safe: when Glassix refuses the access token, it did nothing, and the change is sent again with a new token.
-- Each running copy of the server sends at most 10 messages to people in a minute and 100 in an hour, whatever it is asked. It does not send the same text to a conversation twice within a minute.
+- Each running copy of the server sends at most 10 messages to people in a minute and 100 in an hour, whatever it is asked. It does not send the same text to a conversation or to a number twice within a minute, and it does not add the same note or open the same conversation twice within a minute: a call is repeated by mistake far more often than on purpose.
+- Changes to one conversation are made one after another, in the order they were asked for, also when they are asked for at the same time.
+- A call that the app cancels sends nothing more to Glassix. A request that had already left cannot be taken back.
 - The greeting of a new conversation and the message about a change of state are the department's own texts. The assistant cannot show them to you before they go out. Afterwards they are in the conversation.
 - A text that goes into Glassix may not hold characters that do not show or that turn the reading order around. The tool names the character and its place. Lengths are counted as Glassix counts them, where most emoji are two characters.
 - Tags are written as the department spells them. A tag the department does not have, or keeps for its bots and automations, is refused, and so is removing a tag the conversation does not carry. When the department's list of tags cannot be read, no tag is added.

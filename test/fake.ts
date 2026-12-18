@@ -8,7 +8,9 @@ export const DANA_ID = '9f3c2a10-5b7e-4c1d-8a2f-0d6e4b9c7a11';
 export const SUPPORT_TOO = { id: '33333333-3333-4333-8333-333333333333', name: 'support' };
 
 // Stands in for the session and for the Glassix API. Each department gets its own access token, and a token can be ended.
-export function fake(departments: Department[], answerOf: (request: HttpRequest, department: Department) => { status: number; body: unknown } = () => ({ status: 200, body: {} })) {
+type Answer = { status: number; body: unknown; isUnread?: boolean };
+
+export function fake(departments: Department[], answerOf: (request: HttpRequest, department: Department) => Answer | Promise<Answer> = () => ({ status: 200, body: {} })) {
   const state = {
     requests: [] as HttpRequest[],
     minted: 0,

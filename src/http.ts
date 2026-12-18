@@ -19,7 +19,8 @@ export interface HttpRequest {
 }
 
 // Sends one request and returns the status with the parsed JSON answer (null when it is not JSON).
-export type Send = (request: HttpRequest) => Promise<{ status: number; body: unknown }>;
+// isUnread: the answer held something that is not JSON, such as the page of a proxy or of a network's sign-in.
+export type Send = (request: HttpRequest) => Promise<{ status: number; body: unknown; isUnread?: boolean }>;
 
 export const UNEXPECTED_ANSWER = 'Glassix sent an answer the connector does not understand. Try again, or update the connector.';
 
@@ -54,14 +55,17 @@ export function httpsSend(host: string): Send {
           }
         });
         response.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
           let parsed: unknown = null;
+          let isUnread = false;
           try {
-            parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            parsed = JSON.parse(text);
           } catch {
-            // Not JSON: the status alone decides.
+            // No content is an answer of its own. Anything else that is not JSON did not come from the API.
+            isUnread = text.trim().length > 0;
           }
 
-          resolve({ status: response.statusCode ?? 0, body: parsed });
+          resolve({ status: response.statusCode ?? 0, body: parsed, ...(isUnread ? { isUnread } : {}) });
         });
       });
 

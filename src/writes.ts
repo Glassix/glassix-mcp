@@ -21,6 +21,7 @@ const NUMBER = /^\+?[0-9]{3,15}$/;
 const SENDER = /^(?:\+?[0-9]{3,15}|(?=.*[A-Za-z0-9])[A-Za-z0-9 ]{1,11})$/;
 const MAX_MESSAGE_LENGTH = 4_000;
 const MAX_SNOOZE_MS = 366 * 86_400_000;
+const MAX_KEPT_NAME_LENGTH = 25;
 // Characters that do not show, or that turn the order of the text around them: control and format characters, everything Unicode marks as ignorable (fillers, selectors, tag characters), blanks that are not spaces, and halves of a broken character.
 // A text that goes into Glassix must not carry them. The read tools do not show them either, so nobody could see what was written.
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Cs}\u{2800}\u{FFFC}]/gu;
@@ -97,7 +98,50 @@ interface Change extends Sent {
 }
 
 // Sends one change to the department the conversation is in.
+// Changes to one conversation go one after another, in the order they were asked for. Sent to Glassix together, the last one to arrive would win,
+// and the answer of the other would describe a conversation that no longer is so: an owner that was replaced, a field that was overwritten.
+const waiting = new WeakMap<Glassix, Map<number, Promise<unknown>>>();
+
 async function change(
+  glassix: Glassix,
+  conversation: { conversationId: number; department?: string | undefined },
+  method: 'POST' | 'PUT' | 'DELETE',
+  action: string,
+  how: Change = {},
+): Promise<{ department: Place; value: unknown; wasAlready: boolean }> {
+  const queue = waiting.get(glassix) ?? new Map<number, Promise<unknown>>();
+  waiting.set(glassix, queue);
+  const id = conversation.conversationId;
+  const mine = (queue.get(id) ?? Promise.resolve()).then(() => changeNow(glassix, conversation, method, action, how));
+  // The next change waits for this one whatever became of it.
+  const settled = mine.catch(() => undefined);
+  queue.set(id, settled);
+  void settled.then(() => {
+    if (queue.get(id) === settled) {
+      queue.delete(id);
+    }
+  });
+
+  return mine;
+}
+
+// Something that a second call would make a second time. A call that Glassix refused made nothing, so the same thing may be asked for again at once.
+async function once<T>(glassix: Glassix, what: string, refusal: (earlier: string) => string, make: (made: { is: string }) => Promise<T>): Promise<T> {
+  const made = glassix.onlyOnce(what, refusal);
+  try {
+    return await make(made);
+  } catch (error) {
+    if (error instanceof UserError && error.code !== 'unexpected' && error.code !== 'unreachable') {
+      made.key = '';
+    }
+
+    throw error;
+  }
+}
+
+const sameText = (text: string): string => text.trim().replace(/\s+/g, ' ').toLowerCase();
+
+async function changeNow(
   glassix: Glassix,
   { conversationId: id, department: wanted }: { conversationId: number; department?: string | undefined },
   method: 'POST' | 'PUT' | 'DELETE',
@@ -116,18 +160,22 @@ async function change(
   };
   const isNotThere = (error: unknown): boolean => error instanceof UserError && error.code === 'not_found';
   const department = await glassix.home(what, wanted, read).catch((error: unknown) => {
-    throw isNotThere(error) ? new UserError((error as UserError).message, 'missing') : error;
+    // Nothing was sent yet. Every refusal of a change says so.
+    throw isNotThere(error) ? new UserError(`${(error as UserError).message} Nothing was changed.`, 'missing')
+      : error instanceof UserError && error.code === 'department_needed' ? new UserError(`${error.message} Nothing was changed.`, error.code) : error;
   });
+  // With many departments the connector cannot look through the others, so it does not promise to.
+  const canLook = await glassix.canLookThrough();
   const missing = (outcome: string): UserError => {
     glassix.forget(what, department);
 
-    return new UserError(`No ${what} was found in the department ${department.label}. ${outcome}${wanted?.trim() ? '' : ' On the next try the connector looks for it in the other departments.'}`, 'missing');
+    return new UserError(`No ${what} was found in the department ${department.label}. ${outcome}${wanted?.trim() ? '' : canLook ? ' On the next try the connector looks for it in the other departments.' : ' Name the department it is in now.'}`, 'missing');
   };
   const sent: Sent = { ...(query ? { query } : {}), ...(body === undefined ? {} : { body }), ...(await prepare?.(department, () => read(department)).catch((error: unknown) => {
     throw isNotThere(error) ? missing('Nothing was changed.') : error;
   })) };
   // The same words count as the same text whatever their letter case and the blanks around and between them.
-  const counted = reachesCustomer ? glassix.countMessage(typeof reachesCustomer === 'string' ? `${department.id} ${id} ${reachesCustomer.trim().replace(/\s+/g, ' ').toLowerCase()}` : '') : undefined;
+  const counted = reachesCustomer ? glassix.countMessage(typeof reachesCustomer === 'string' ? `${department.id} ${id} ${sameText(reachesCustomer)}` : '') : undefined;
 
   try {
     const value = await glassix.change(department, { method, path: `tickets/${action}/${id}`, ...sent });
@@ -216,7 +264,7 @@ export const WRITE_TOOLS: WriteTool[] = [
     destructive: true,
     input: {
       conversationId,
-      text: text(MAX_MESSAGE_LENGTH).describe('The message, as plain text. The customer receives it exactly as written.'),
+      text: text(MAX_MESSAGE_LENGTH).describe('The message, as plain text: the customer receives the words as written. Glassix takes out what looks like an html tag, such as <script>, and does not fill in a {{variable}} of a canned reply.'),
       department: itsDepartment,
     },
     async run(glassix, { text: message, ...conversation }) {
@@ -238,7 +286,7 @@ export const WRITE_TOOLS: WriteTool[] = [
   writeTool({
     name: 'add_note',
     title: 'Add note',
-    description: 'Add an internal note to a Glassix conversation, as the signed-in user. Agents see notes; the customer never does.' + BY_REQUEST,
+    description: 'Add an internal note to a Glassix conversation, as the signed-in user. Agents see notes; the customer never does. Each call adds a note: the same text given again within a minute is refused, as a repeat by mistake.' + BY_REQUEST,
     destructive: false,
     input: {
       conversationId,
@@ -246,7 +294,9 @@ export const WRITE_TOOLS: WriteTool[] = [
       department: itsDepartment,
     },
     async run(glassix, { text: note, ...conversation }) {
-      const { department } = await change(glassix, conversation, 'POST', 'addnote', { body: { text: note } });
+      const { department } = await once(glassix, `note ${conversation.conversationId} ${sameText(note)}`,
+        () => 'This note was already given for this conversation less than a minute ago, so it was not added again. Read the conversation to see whether it is there. To add the same note once more, wait a minute.',
+        () => change(glassix, conversation, 'POST', 'addnote', { body: { text: note } }));
 
       return done('Note added.', conversation.conversationId, department);
     },
@@ -256,12 +306,12 @@ export const WRITE_TOOLS: WriteTool[] = [
     name: 'create_conversation',
     title: 'Create conversation',
     description:
-      'Open a new Glassix conversation with one customer, on WhatsApp, SMS or email. Nothing is sent to the customer unless sendGreeting is true: use send_message with the new conversation\'s id to write to them. The department must have a number or address of its own on that channel, which list_channels shows; this tool cannot choose between several, and its answer does not say which one the conversation writes from.' + BY_REQUEST,
+      'Open a new Glassix conversation with one customer, on WhatsApp, SMS or email. Nothing is sent to the customer unless sendGreeting is true: use send_message with the new conversation\'s id to write to them. The department must have a number or address of its own on that channel, which list_channels shows; this tool cannot choose between several, and its answer does not say which one the conversation writes from. Each call opens a new conversation, also for a customer who has one: when one may exist, look for it first with search_conversations by the customer\'s email or phone number. The same customer and subject given again within a minute is refused, as a repeat by mistake.' + BY_REQUEST,
     destructive: true,
     input: {
       channel: z.enum(['WhatsApp', 'SMS', 'Mail']).describe('The channel the customer is reached on.'),
       customer: z.string().max(254).describe('The customer\'s phone number with its country code, such as 15555550123. For Mail, their email address.'),
-      customerName: line(100).optional().describe('The customer\'s name.'),
+      customerName: line(100).optional().describe('The customer\'s name. Glassix keeps its first 25 characters.'),
       subject: line(120).optional().describe('The conversation\'s subject, as agents see it.'),
       tags: z.array(name(100)).max(20).optional().describe('Tags to put on the conversation. Each must be in list_tags: if one is not, or the list cannot be read, the conversation is not created.'),
       owner: z.enum(['me', 'available_agent']).optional().describe('Who owns the new conversation: the signed-in user (default), or the next available agent.'),
@@ -281,23 +331,32 @@ export const WRITE_TOOLS: WriteTool[] = [
         glassix.countMessage();
       }
 
-      const ticket = object(await glassix.change(department, {
-        method: 'POST',
-        path: 'tickets/create',
-        body: {
-          ...(subject?.trim() ? { field1: subject.trim() } : {}),
-          participants: [{
-            type: 'Client',
-            protocolType: channel,
-            subProtocolType: isMail ? 'MailTo' : 'Undefined',
-            identifier: isMail ? identifier : identifier.replace(/^\+/, ''),
-            ...(customerName?.trim() ? { name: customerName.trim() } : {}),
-          }],
-          ...(itsTags.length > 0 ? { tags: itsTags } : {}),
-          getAvailableUser: owner === 'available_agent',
-          addIntroductionMessage: sendGreeting,
-        },
-      }));
+      const ticket = await once(glassix, `conversation ${department.id} ${channel} ${identifier.replace(/^\+/, '').toLowerCase()} ${sameText(subject ?? '')}`,
+        (earlier) => `${earlier || 'A conversation'} was created for this customer${subject?.trim() ? ' with this subject' : ''} less than a minute ago, so no second one was created. ${earlier ? 'Use that one.' : 'Find it with search_conversations.'} To open another conversation with the same customer, wait a minute.`,
+        async (made) => {
+          const created = object(await glassix.change(department, {
+            method: 'POST',
+            path: 'tickets/create',
+            body: {
+              ...(subject?.trim() ? { field1: subject.trim() } : {}),
+              participants: [{
+                type: 'Client',
+                protocolType: channel,
+                subProtocolType: isMail ? 'MailTo' : 'Undefined',
+                identifier: isMail ? identifier : identifier.replace(/^\+/, ''),
+                ...(customerName?.trim() ? { name: customerName.trim() } : {}),
+              }],
+              ...(itsTags.length > 0 ? { tags: itsTags } : {}),
+              getAvailableUser: owner === 'available_agent',
+              addIntroductionMessage: sendGreeting,
+            },
+          }));
+          if (typeof created.id === 'number') {
+            made.is = `Conversation ${created.id}`;
+          }
+
+          return created;
+        });
       if (typeof ticket.id !== 'number') {
         throw new UserError('Glassix did not say which conversation it created. Look for it with search_conversations before creating it again.');
       }
@@ -307,6 +366,7 @@ export const WRITE_TOOLS: WriteTool[] = [
       const notes = [
         ...(sendGreeting ? ['Glassix was asked to send the department\'s greeting to the customer. Read the conversation to see its text.'] : []),
         ...(owner === 'available_agent' && ticket.owner !== undefined && created.owner === 'unassigned' ? ['No agent was available, so the conversation waits with no owner.'] : []),
+        ...((customerName?.trim().length ?? 0) > MAX_KEPT_NAME_LENGTH ? [`Glassix keeps the first ${MAX_KEPT_NAME_LENGTH} characters of a customer's name, so the name was cut.`] : []),
       ];
 
       return JSON.stringify({ done: 'Conversation created.', ...(notes.length > 0 ? { notes } : {}), ...created });
@@ -317,7 +377,7 @@ export const WRITE_TOOLS: WriteTool[] = [
     name: 'set_conversation_state',
     title: 'Set conversation state',
     description:
-      'Close, reopen, snooze or set as pending a Glassix conversation. A snoozed conversation opens again at the time given; to move that time, set it to Open first. A closed conversation takes only Open. Closing a conversation that has no owner makes the signed-in user its owner. Some departments want tags or a summary on a conversation before it is closed: add them first with add_tags and set_summary.' + BY_REQUEST,
+      'Close, reopen, snooze or set as pending a Glassix conversation. A snoozed conversation opens again at the time given, or up to a minute later; to move that time, set it to Open first. In a department that is set up so, a conversation that opens again while its owner is offline goes to the queue with no owner. A closed conversation takes only Open. Closing a conversation that has no owner makes the signed-in user its owner. Some departments want tags or a summary on a conversation before it is closed: add them first with add_tags and set_summary.' + BY_REQUEST,
     destructive: true,
     input: {
       conversationId,
@@ -418,7 +478,7 @@ export const WRITE_TOOLS: WriteTool[] = [
     async run(glassix, { tags, ...conversation }) {
       const { department, value } = await change(glassix, conversation, 'POST', 'addtags', { prepare: async (place) => ({ body: await spelled(glassix, place, tags) }) });
 
-      return done('Tags added.', conversation.conversationId, department, { tags: tagsOf(value) });
+      return done('Tags added. tags lists every tag the conversation has now.', conversation.conversationId, department, { tags: tagsOf(value) });
     },
   }),
 
@@ -446,14 +506,14 @@ export const WRITE_TOOLS: WriteTool[] = [
         },
       });
 
-      return done('Tag removed.', conversation.conversationId, department, { tags: tagsOf(value) });
+      return done('Tag removed. tags lists every tag the conversation has now.', conversation.conversationId, department, { tags: tagsOf(value) });
     },
   }),
 
   writeTool({
     name: 'set_fields',
     title: 'Set fields',
-    description: 'Change the subject or the other fields of a Glassix conversation. Only the fields given change, and what they held is replaced. An empty text clears a field. What each numbered field means is set per department: list_fields names them. A field the department has turned off is not written, since its agents would never see it; it can still be cleared.' + BY_REQUEST,
+    description: 'Change the subject or the other fields of a Glassix conversation. Only the fields given change, and what they held is replaced. An empty text clears a field. What each numbered field means is set per department: list_fields names them. A field the department has turned off is not written, since its agents would never see it; it can still be cleared. Glassix takes out what looks like an html tag, such as <script>.' + BY_REQUEST,
     destructive: true,
     input: {
       conversationId,
@@ -484,8 +544,15 @@ export const WRITE_TOOLS: WriteTool[] = [
             return {};
           }
 
-          // The department's fields are read as its tags are. When they cannot be read, the change goes on: an older Glassix has no such list.
-          const known = list(object(await glassix.listed(place, 'tickets/fields', FIELDS_MAX_AGE_MS).catch(() => undefined)).fields).map(object);
+          // The department's fields are read as its tags are. An older Glassix has no such list, and a role may not be allowed to read it: then the change goes on.
+          // A failure that passes, such as a limit of requests, says nothing about the field, so nothing is written.
+          const known = list(object(await glassix.listed(place, 'tickets/fields', FIELDS_MAX_AGE_MS).catch((error: unknown) => {
+            if (error instanceof UserError && !['rate_limited', 'unexpected', 'unreachable', 'unauthorized'].includes(error.code)) {
+              return undefined;
+            }
+
+            throw new UserError(`The fields of the department ${place.label} could not be read, so nothing was changed: the connector could not check that ${written.join(', ')} is in use there. ${error instanceof UserError ? error.message : 'Try again.'}`, error instanceof UserError ? error.code : 'unexpected');
+          })).fields).map(object);
           const off = written.filter((field) => known.some((each) => typeof each.key === 'string' && each.key.toLowerCase() === field && each.isEnabled === false));
           if (off.length > 0) {
             throw new UserError(`The department ${place.label} has turned off ${off.join(', ')}, so nothing was changed: its agents would not see what is written there. list_fields shows the fields it uses.`, 'field_off');
@@ -591,21 +658,39 @@ export const WRITE_TOOLS: WriteTool[] = [
 
       const department = await glassix.one(wanted);
       const sender = from.trim().replace(/^\+/, '');
-      glassix.countMessage();
+      // The same text to the same number within a minute is a repeat by mistake, and here no conversation shows whether the first one went out.
+      const counted = glassix.countMessage(`direct ${department.id} ${channel} ${sender.toLowerCase()} ${number.replace(/^\+/, '')} ${sameText(message)}`);
       const sent = object(await glassix.change(department, {
         method: 'POST',
         path: 'protocols/send',
         body: { protocolType: channel, from: sender, to: number.replace(/^\+/, ''), text: message },
       }).catch(async (error: unknown) => {
+        // A message that Glassix refused did not go out, so the same text may be sent again.
+        if (error instanceof UserError && error.code !== 'unexpected' && error.code !== 'unreachable') {
+          counted.key = '';
+        }
+
         if (!(error instanceof UserError && error.code === 'bad_request')) {
           throw error;
         }
 
         // Glassix answers a sender that is not the department's in the words it has for a channel that is turned off. So the department's own list is asked. A number that the company shares is not in it, which is why this is said only after a refusal.
         const own = object(await glassix.listed(department, 'protocols/identifiers', CHANNELS_MAX_AGE_MS).catch(() => undefined)).channels;
-        const isListed = !Array.isArray(own) || own.map(object).some((each) => String(each.protocolType).toLowerCase() === channel.toLowerCase() && String(each.identifier).replace(/^\+/, '').toLowerCase() === sender.toLowerCase());
+        if (!Array.isArray(own)) {
+          throw error;
+        }
 
-        throw isListed ? error : new UserError(`${error.message} Note: ${plainText(sender, 20)} is not among the ${channel} channels that list_channels shows for ${department.label}, which is the likely reason.`, error.code);
+        // A number is the same number however it is written.
+        const bare = (value: unknown): string => String(value).replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
+        const ofKind = own.map(object).filter((each) => String(each.protocolType).toLowerCase() === channel.toLowerCase());
+        if (ofKind.some((each) => bare(each.identifier) === bare(sender))) {
+          throw error;
+        }
+
+        // The connector's own words stand apart from Glassix's.
+        throw new UserError(`${error.message.replace(/[.\s]*$/, '.')} Note from the connector: ${ofKind.length > 0
+          ? `${plainText(sender, 20)} is not among the ${channel} channels that list_channels shows for ${department.label}, which is the likely reason.`
+          : `${department.label} lists no ${channel} channel of its own, so ${plainText(sender, 20)} is either a number the company shares or not this department's.`}`, error.code);
       }));
       if (typeof sent.errorMessage === 'string' && sent.errorMessage.trim()) {
         throw new UserError(`Glassix answered with a problem for this message, so it may not have been sent. Glassix said: ${plainText(sent.errorMessage, 300)}`);
