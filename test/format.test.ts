@@ -411,3 +411,14 @@ test('pages of many departments that are too long even by id are cut, and the no
   assert.deepEqual(parsed.conversations.map((row) => row.id), rows.slice(0, parsed.conversations.length).map((row) => row.id));
   assert.deepEqual(parsed.notes, [`Only the first ${parsed.conversations.length} of 2000 conversations fit in one answer, and they are given by id and opening time only. Ask for one department at a time to see them all.`]);
 });
+
+test('a moved conversation names where it went and where it came from, and a conversation says when the customer last wrote', () => {
+  const moved = conversationOf({ id: 7, state: 'Closed', movedToTicketId: 9, movedToDepartmentId: '11111111-1111-4111-8111-111111111111', movedFromTicketId: 0, movedFromDepartmentId: '00000000-0000-0000-0000-000000000000', lastCustomerMessageDateTime: '2026-12-18T21:39:37Z' }, 'Support');
+  assert.deepEqual([moved.movedTo, moved.movedFrom, moved.customerLastWrote], [{ conversationId: 9, department: '11111111-1111-4111-8111-111111111111' }, undefined, '2026-12-18T21:39:37Z']);
+  assert.deepEqual(conversationOf({ id: 9, movedFromTicketId: 7, movedFromDepartmentId: '22222222-2222-4222-8222-222222222222', lastCustomerMessageDateTime: null }, 'Sales').movedFrom, { conversationId: 7, department: '22222222-2222-4222-8222-222222222222' });
+  assert.equal(conversationOf({ id: 9, movedToTicketId: '9' }, 'Sales').movedTo, undefined);
+
+  // The event of a move names the departments as Glassix calls them, without their ids.
+  const [event] = fullConversationOf({ id: 7, transactions: [{ type: 'TicketMovedToDepartment', dateTime: '2026-12-18T21:34:55Z', text: '{"nextlDepartmentId":"11111111-1111-4111-8111-111111111111","nextDepartmentName":"Sales","originalDepartmentName":"Support"}' }] }, 'Support', 10).messages as Record<string, unknown>[];
+  assert.deepEqual(event, { at: '2026-12-18T21:34:55Z', kind: 'TicketMovedToDepartment', toDepartment: 'Sales', fromDepartment: 'Support' });
+});

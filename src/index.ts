@@ -7,9 +7,10 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { AsyncEntry } from '@napi-rs/keyring';
 import { z } from 'zod';
 import { type Config, readConfig, setting, UserError } from './config.js';
-import { EXPORT_TOOL } from './export.js';
+import { EXPORT_TOOL, exportFolderOf } from './export.js';
 import { cancelling, Glassix, labelled, MAX_DEPARTMENTS_AT_ONCE } from './glassix.js';
 import { httpsSend } from './http.js';
+import { folderOf } from './localfiles.js';
 import { MOVE_TOOLS } from './move.js';
 import { SignIn } from './signin.js';
 import { httpsPost, pickFamily, Session, type Store } from './tokens.js';
@@ -53,6 +54,22 @@ try {
   app = error instanceof UserError ? error : new UserError('The Glassix MCP connector could not start.');
   // The app that started the server keeps this in its log. The message names a setting and holds nothing of its value.
   console.error(`glassix-mcp: ${app.message}`);
+}
+
+// A folder setting that cannot be used is said in the log at start, as a wrong workspace is. Otherwise it shows only when a tool first needs the folder.
+// The messages name the setting and what is wrong with it, never the path.
+if (!(app instanceof UserError)) {
+  const filesFolder = setting(process.env, 'GLASSIX_FILES_FOLDER');
+  void Promise.allSettled([
+    filesFolder ? folderOf(filesFolder) : undefined,
+    app.config.exportFolder ? exportFolderOf({ folder: app.config.exportFolder, readFolders: [filesFolder] }) : undefined,
+  ]).then((checks) => {
+    for (const check of checks) {
+      if (check.status === 'rejected' && check.reason instanceof UserError) {
+        console.error(`glassix-mcp: ${check.reason.message.replace(/ Nothing was (?:sent|exported)\.$/, '')}`);
+      }
+    }
+  });
 }
 
 function tool<Args>(work: (app: App, args: Args) => Promise<string>) {

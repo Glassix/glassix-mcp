@@ -100,6 +100,13 @@ test('the approved templates of an account are listed with their text, parameter
 
   const none = await run(glassix, 'list_whatsapp_templates', { whatsappBusinessAccountId: ACCOUNT, department: 'Sales', search: 'sale' });
   assert.deepEqual(none.templates, []);
+
+  // A language given alone finds its regions too, and a language the account does not have is answered with the ones it has.
+  const english = await run(glassix, 'list_whatsapp_templates', { whatsappBusinessAccountId: ACCOUNT, department: 'Sales', language: 'en' });
+  assert.ok(english.templates.length > 0 && english.templates.every((each: any) => each.language.startsWith('en')));
+  const french = await run(glassix, 'list_whatsapp_templates', { whatsappBusinessAccountId: ACCOUNT, department: 'Sales', language: 'French' });
+  assert.deepEqual(french.templates, []);
+  assert.match(JSON.stringify(french), /No template is in the language \\"French\\"\. The account's templates are in: [a-zA-Z_, ]*en_US/);
 });
 
 test('an account that is not the company\'s, or that is not a number, is refused with what to give', async () => {

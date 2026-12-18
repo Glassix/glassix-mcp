@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, parse } from 'node:path';
 import { after, test } from 'node:test';
 import { z } from 'zod';
 import { UserError } from '../src/config.js';
@@ -146,7 +146,8 @@ test('the saved HTML can run nothing, open nothing and load nothing from elsewhe
   // The policy comes right after the doctype, before anything of the conversation.
   assert.match(saved, /^<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none';[^"]*img-src data:"><meta name="referrer" content="no-referrer"><html>/);
   assert.equal(saved.match(/http-equiv/g)?.length, 1);
-  assert.ok(saved.includes('<meta data-removed="refresh"'));
+  // The file's own refresh is no instruction to the browser any more: a browser reads no character reference inside the name of an attribute.
+  assert.ok(saved.includes('<meta http&#45;equiv="refresh"'));
   assert.equal(result.holds, 'details, messages');
   assert.ok(!JSON.stringify(result).includes('attacker') && !JSON.stringify(result).includes('<'));
 });
@@ -202,4 +203,43 @@ test('with no department named, the conversation is found first and the export g
   await run(glassix, { conversationId: 7, format: 'HTML' }, { folder: await folder() });
 
   assert.deepEqual(exports(state.requests).map((request) => [pathOf(request), request.bearer?.slice(0, 10)]), [['tickets/html/7', 'token-2222']]);
+});
+
+test('the saved HTML keeps a text that speaks of http-equiv readable, and holds no address of a picture unless images were asked for', () => {
+  const signed = 'https://storage.example.com/avatars/agent.jpeg?X-Amz-Expires=86400&X-Amz-Credential=AKIAEXAMPLE&X-Amz-Signature=abc123';
+  const html = `<div><p>The customer pasted: &lt;meta http-equiv="refresh" content="0"&gt;</p><META HTTP-EQUIV="refresh" content="0;url=https://attacker.example"><link rel="dns-prefetch" href="//tracker.example"><LINK rel=preconnect href=https://tracker.example>`
+    + `<img class="avatar" src="${signed}"><img src='https://tracker.example/pixel.gif' width=1><img alt=x src=https://tracker.example/p.png><img src="https://tracker.example/1x.png" srcset="https://tracker.example/3x.png 3x"><img srcset="https://tracker.example/2x.png 2x" src="data:image/png;base64,AAAA"></div>`;
+
+  const closed = safeHtml(html, false);
+  // In a text, the reference shows as the hyphen it stands for, so the message reads as it was written. As the name of an attribute it is not http-equiv.
+  assert.ok(closed.includes('&lt;meta http&#45;equiv="refresh" content="0"&gt;'));
+  assert.ok(closed.includes('<META HTTP&#45;EQUIV="refresh"'));
+  assert.equal(closed.match(/http-equiv/gi)?.length, 1);
+  // A link element cannot make the browser look up a host of the sender's choosing.
+  assert.ok(!/<link[\s>]/i.test(closed) && closed.includes('<x-link rel="dns-prefetch"') && closed.includes('<x-link rel=preconnect'));
+  // No address of a picture is left for whoever reads the file as text: not the signed address of an agent's picture, not a sender's tracking picture.
+  assert.ok(!/X-Amz|AKIA|storage\.example|pixel\.gif|p\.png|\dx\.png/.test(closed));
+  assert.ok(closed.includes('<img class="avatar" src="">') && closed.includes('src="data:image/png;base64,AAAA"'));
+
+  // With images asked for, the addresses stay, as the tool says.
+  const open = safeHtml(html, true);
+  assert.ok(open.includes(signed) && open.includes('https://tracker.example/pixel.gif'));
+  assert.ok(!/<link[\s>]/i.test(open));
+});
+
+test('the export folder cannot be the home folder or a drive, and a wrong setting is named without its path', async () => {
+  const { glassix, state } = world();
+
+  for (const [folderSet, why] of [
+    [homedir(), /names a drive, the home folder or a folder that holds it\. An exported conversation holds customers' details/],
+    [parse(homedir()).root, /names a drive, the home folder/],
+    [join(root, 'no-such-folder'), /does not exist or is not a folder/],
+    ['exports', /must be a full path/],
+    [`"${root}"`, /is written inside quotation marks/],
+  ] as const) {
+    await assert.rejects(run(glassix, { conversationId: 7, format: 'HTML', department: 'Support' }, { folder: folderSet }),
+      (error: UserError) => error.code === 'export_off' && why.test(error.message) && error.message.endsWith('Nothing was exported.') && !error.message.includes(root) && !error.message.includes(homedir()), folderSet);
+  }
+
+  assert.equal(state.requests.length, 0);
 });

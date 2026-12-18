@@ -193,6 +193,18 @@ function participantOf(participant: unknown): Json {
 const isPresent = (participant: unknown): boolean => object(participant).isDeleted !== true;
 const hasContent = (value: Json): boolean => Object.keys(value).length > 0;
 
+// The other end of a move: the conversation's id there and the department's id, which every tool takes as a department.
+function movedOf(ticketId: unknown, departmentId: unknown): Json | undefined {
+  return typeof ticketId === 'number' && Number.isInteger(ticketId) && ticketId > 0 ? compact({ conversationId: ticketId, department: id(departmentId) }) : undefined;
+}
+
+// Where a conversation went when it was moved, or nothing: for the tools that would otherwise tell the user to reopen the closed copy.
+export function movedTo(ticket: unknown): { conversationId: number; department: string } | undefined {
+  const found = movedOf(object(ticket).movedToTicketId, object(ticket).movedToDepartmentId);
+
+  return found ? { conversationId: found.conversationId as number, department: typeof found.department === 'string' ? found.department : '' } : undefined;
+}
+
 // A conversation as lists show it: who, what state, and when. The department is the name the user knows it by.
 export function conversationOf(ticket: unknown, department: string): Json {
   const source = object(ticket);
@@ -211,6 +223,11 @@ export function conversationOf(ticket: unknown, department: string): Json {
     opened: date(source.open),
     lastActivity: date(source.lastActivity),
     closed: date(source.close),
+    // When the customer last wrote in this conversation. WhatsApp takes a plain message only within 24 hours of the customer's last one.
+    customerLastWrote: date(source.lastCustomerMessageDateTime),
+    // A move makes a new conversation in the other department and closes this one. Glassix names both ends, so each can be found from the other.
+    movedTo: movedOf(source.movedToTicketId, source.movedToDepartmentId),
+    movedFrom: movedOf(source.movedFromTicketId, source.movedFromDepartmentId),
     // A summary can hold several lines.
     summary: typeof object(source.ticketSummary).value === 'string' ? cleanText(object(source.ticketSummary).value as string, MAX_SUMMARY_LENGTH) : '',
   });
@@ -273,7 +290,7 @@ function eventOf(text: unknown): Json {
     };
   }
 
-  const { byUserName, toUserName, toUserId, nextValue, previousValue, awakeOn } = object(record);
+  const { byUserName, toUserName, toUserId, nextValue, previousValue, awakeOn, nextDepartmentName, originalDepartmentName } = object(record);
 
   return {
     by: label(byUserName),
@@ -282,6 +299,9 @@ function eventOf(text: unknown): Json {
     previous: value(previousValue),
     // Glassix writes this time in the department's own time zone, without naming it.
     untilDepartmentTime: label(awakeOn, 40),
+    // A move names the departments as Glassix calls them, which can differ from the name the user knows one by.
+    toDepartment: label(nextDepartmentName),
+    fromDepartment: label(originalDepartmentName),
   };
 }
 

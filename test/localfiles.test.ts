@@ -139,7 +139,7 @@ test('only a plain name inside the folder is taken: no path, no parent, no hidde
     [join(OUTSIDE, 'secret.pdf'), /not a full path|hidden|character/], ['C:/Windows/win.ini', /not a full path/], ['/etc/passwd', /not a full path/], ['\\\\server\\share\\a.pdf', /not a full path/], ['brochures\\x.png', /not a full path/],
     ['.env', /hidden/], ['.ssh/id_rsa.txt', /hidden/], ['brochures/.private/x.pdf', /hidden/],
     ['price list.pdf:secret.txt', /character/], ['price list.pdf.', /Only these kinds|character/], ['price list.pdf ', /character/], [' price list.pdf', /character/], [`price${String.fromCodePoint(0x202e)}fdp.exe`, /character/], ['CON.txt', /device/], ['nul.pdf', /device/],
-    ['run.exe', /Only these kinds/], ['archive.zip', /Only these kinds/], ['page.html', /Only these kinds/], ['no ending', /Only these kinds/], ['x'.repeat(256) + '.pdf', /too long/],
+    ['run.exe', /Only these kinds/], ['archive.zip', /Only these kinds/], ['page.html', /Only these kinds/], ['no ending', /The name has no ending, such as \.pdf, that says what kind of file it is\. Only these kinds/], ['x'.repeat(256) + '.pdf', /too long/],
   ] as const) {
     assert.match(problemInName(name) ?? '', why, name);
     // The tool refuses it when its input is checked.
@@ -158,10 +158,11 @@ test('a file is read only when its real place is inside the folder, it is a regu
     ['shortcut/secret.pdf', /leads out of the folder/],
     ['same file.pdf', /hard link/],
     ...(fileLinks ? [['link.pdf', /leads out of the folder/], ['disguised.pdf', /leads out of the folder/]] as const : []),
-    ['missing.pdf', /has no file "missing\.pdf"/], ['brochures/missing.png', /has no file "missing\.png"/],
+    // The name is given back whole, with its folder: only its last part would name a file that the folder may have.
+    ['missing.pdf', /has no file "missing\.pdf"/], ['brochures/missing.png', /has no file "brochures\/missing\.png"/],
     ['folder.pdf', /not a regular file/],
     ['empty.pdf', /is empty/],
-    ['large.pdf', /has 10 MB, and a file from the computer can have at most 10 MB/],
+    ['large.pdf', /is too large: it has 10,485,7\d\d bytes, and a file from the computer can have at most 10 MB \(10,485,760 bytes\)/],
     ['renamed.pdf', /does not hold what its name says: it is not a pdf file/],
     ['binary.txt', /not a txt file/],
   ] as const) {
@@ -243,4 +244,54 @@ test('no file is uploaded for a conversation that is not in the department or is
   const closed = world(FOLDER, (request) => (pathOf(request) === 'tickets/get/7' ? { status: 200, body: { id: 7, state: 'Closed' } } : undefined));
   await assert.rejects(run(closed.glassix, 'send_message', { ...here, localFiles: ['price list.pdf'] }), (error: UserError) => error.code === 'closed' && /no file was uploaded/.test(error.message));
   assert.deepEqual(sent(closed.state.requests), ['GET tickets/get/7']);
+});
+
+test('a name that is not in the folder is answered with the names there that are close to it', async () => {
+  const { glassix, state } = world();
+  const refused = (name: string) => run(glassix, 'send_message', { ...here, localFiles: [name] }).then(() => '', (error: UserError) => error.message);
+
+  // The same letters with other signs between them, a part of the name, and a folder in front that the folder does not have.
+  for (const name of ['pricelist.pdf', 'price-list.pdf', 'price.pdf', 'Desktop/price list.pdf']) {
+    assert.equal(await refused(name), `The folder for files has no file "${name}". Nothing was sent. It has "price list.pdf": ask the user whether that is the file they mean.`, name);
+  }
+
+  // Inside a folder of the folder, the close names come with that folder.
+  assert.match(await refused('brochures/שלט.pdf'), /It has "brochures\/שלט\.png": ask the user/);
+  // Nothing close: the user is asked for the name. A file outside the folder is never offered, by any way to it.
+  assert.match(await refused('invoice.pdf'), /has no file "invoice\.pdf"\. Nothing was sent\. Ask the user for the file's exact name in that folder\.$/);
+  for (const name of ['secret.txt', 'keys.pdf', 'shortcut/keys.pdf', 'shortcut/secret.txt']) {
+    assert.ok(!/secret|keys/.test((await refused(name)).split('Nothing was sent.')[1] ?? ''), name);
+  }
+
+  assert.equal(state.requests.length, 0);
+});
+
+test('a file goes out under the name it has in the folder, and the same file is not sent twice under two names', async () => {
+  const { glassix } = world();
+
+  // Where letter case does not tell files apart, a name typed in another case finds the file. The customer gets the file's own name, and the answer says so.
+  const typed = await run(glassix, 'send_message', { ...here, localFiles: ['PRICE LIST.PDF'] }).catch((error: UserError) => error);
+  if (typed instanceof UserError) {
+    assert.match(typed.message, /has no file "PRICE LIST\.PDF"\. Nothing was sent\. It has "price list\.pdf"/);
+  } else {
+    assert.deepEqual([typed.attachments, typed.fromComputer], [['price list.pdf, Document'], [`price list.pdf, ${PDF.length} bytes`]]);
+    assert.match(typed.note, /^"price list\.pdf" went out under the name it has in the folder, which is spelled differently from the name that was asked for\.$/);
+  }
+
+  // A second name for a file inside the folder: a folder of the folder under another name.
+  symlinkSync(join(FOLDER, 'brochures'), join(FOLDER, 'alias'), 'junction');
+  await assert.rejects(run(glassix, 'send_message', { ...here, text: 'Twice.', localFiles: ['brochures/שלט.png', 'alias/שלט.png'] }),
+    (error: UserError) => error.code === 'local_file' && error.message === '"brochures/שלט.png" and "alias/שלט.png" are the same file. Nothing was sent. Give each file once.');
+});
+
+test('a folder setting that cannot be used says what is wrong with it, without the path', async () => {
+  for (const [folder, why] of [
+    [homedir(), /names a drive, the home folder or a folder that holds it/], [parse(homedir()).root, /names a drive/], ['outbox', /must be a full path/],
+    [join(root, 'missing'), /names a folder that does not exist/], [join(FOLDER, 'notes.txt'), /names a file, not a folder/], [`"${FOLDER}"`, /is written inside quotation marks: write the path without them/],
+  ] as const) {
+    await assert.rejects(folderOf(folder), (error: UserError) => error.code === 'files_folder' && why.test(error.message) && error.message.endsWith('Nothing was sent.') && !error.message.includes(root) && !error.message.includes(homedir()), folder);
+  }
+
+  // Off is said as the export says it: the extension's setting first, and that nothing was sent.
+  await assert.rejects(folderOf(undefined), (error: UserError) => error.code === 'files_off' && /the Glassix extension's settings in Claude Desktop, or adds the setting GLASSIX_FILES_FOLDER/.test(error.message) && error.message.endsWith('Nothing was sent.'));
 });
