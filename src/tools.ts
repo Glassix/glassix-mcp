@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import { UserError } from './config.js';
 import { UNEXPECTED_ANSWER } from './http.js';
-import { answer, cannedReplyOf, CHANNEL_KINDS, channelOf, contactOf, conversationOf, fieldOf, fullConversationOf, type Json, pageAnswer, statusOf, tagOf, userOf } from './format.js';
+import { answer, cannedReplyOf, CHANNEL_KINDS, channelOf, contactOf, conversationOf, fieldOf, fullConversationOf, type Json, pageAnswer, plainText, statusOf, tagOf, userOf } from './format.js';
 import { type Glassix, MAX_CONVERSATION_BYTES, type Place } from './glassix.js';
 import { ACCOUNT, shownTemplate, templatesIn } from './templates.js';
 
@@ -218,7 +218,13 @@ export const READ_TOOLS: ReadTool[] = [
       const owners = ownerIds ? [...new Set(await Promise.all(ownerIds.map((owner) => (GUID.test(owner) ? owner.toLowerCase() : glassix.myId()))))] : undefined;
       const filters = { ...given, ...(owners ? { ownerIds: owners } : {}), ...(phone ? { phoneNumber: phone } : {}) };
       const body = { ...filters, ...(since ? { since: utc(since).toISOString() } : {}), ...(until ? { until: utc(until, true).toISOString() } : {}), sortOrder, page };
-      const { answers, notes } = await glassix.each(departments, (from) => expected(glassix.call(from, { method: 'POST', path: 'search/tickets', body }), hasTickets));
+      // On some departments Glassix answers a search by state and date together with an error, every time. "Try again later" would never help, so the way around is said.
+      const stuck = (error: unknown): never => {
+        throw error instanceof UserError && error.code === 'unexpected' && /HTTP 5\d\d/.test(error.message) && given.states?.length && (since || until)
+          ? new UserError(`${error.message.replace(/ Try again later\.$/, '')} Glassix fails on some searches that give states and dates together. If it fails again, search with the states alone and read each conversation's opened time, or with the dates alone and read its state.`, error.code)
+          : error;
+      };
+      const { answers, notes } = await glassix.each(departments, (from) => expected(glassix.call(from, { method: 'POST', path: 'search/tickets', body }).catch(stuck), hasTickets));
       const perDepartment = answers.map(({ department: from, value }) => conversationsIn(glassix, from, object(value).tickets));
       const direction = sortOrder === 'Oldest' ? 1 : -1;
       // Each department ranks its own matches, and the scores are not comparable, so by relevance the departments take turns.
@@ -280,7 +286,8 @@ export const READ_TOOLS: ReadTool[] = [
     name: 'get_conversation',
     title: 'Get conversation',
     description:
-      'Read one Glassix conversation with its messages, internal notes and events, oldest first. An event is a change such as a new owner, a tag or a state; it has a kind, and with it who made the change and what changed, where Glassix says so: it does not say who changed a field, a tag or the summary. An event names a changed field by the title list_fields gives it, and gives the time of a snooze as untilDepartmentTime: in the department\'s own time zone, day first, with no zone. messagesInConversation counts the events too. Glassix keeps the newest 600 of a very long conversation. A message\'s status says where it is on its way to the customer, such as Pending, Sent, Delivered, Read or Failed. A message\'s buttons are given one per line: a reply button by its title, a link button with the place it opens (without the part after a ?), a phone button with its number. A message marked unreadable holds something other than text, a file or buttons, such as a location or a sticker: it is not empty.' + UNTRUSTED,
+      'Read one Glassix conversation with its messages, internal notes and events, oldest first. An event is a change such as a new owner, a tag or a state; it has a kind, and with it who made the change and what changed, where Glassix says so: it does not say who changed a field, a tag or the summary. An event names a changed field by the title list_fields gives it, and gives the time of a snooze as untilDepartmentTime: in the department\'s own time zone, day first, with no zone. messagesInConversation counts the events too. Glassix keeps the newest 600 of a very long conversation. A message\'s status says where it is on its way to the customer, such as Pending, Sent, Delivered, Read or Failed. A message\'s buttons are given one per line: a reply button by its title, a link button with the place it opens (without the part after a ?), a phone button with its number. A message marked unreadable holds something other than text, a file or buttons, such as a location or a sticker: it is not empty. '
+      + 'customerLastWrote is when the customer last wrote in this conversation. movedTo is on a conversation that was moved to another department: it names the conversation and the department it goes on in, and the one read here is the copy that the move closed, so read and change that other one. movedFrom names where a moved conversation came from.' + UNTRUSTED,
     input: {
       conversationId: z.number().int().positive().describe('The conversation\'s id (its ticket id), as the other tools return it.'),
       lastMessages: z.number().int().min(1).max(600).optional().describe(`How many of the newest messages, notes and events to return. Events count too, unless messagesOnly is true. Default ${DEFAULT_MESSAGES}.`),
@@ -290,8 +297,17 @@ export const READ_TOOLS: ReadTool[] = [
     async run(glassix, { conversationId, lastMessages = DEFAULT_MESSAGES, messagesOnly = false, department: wanted }) {
       const { department: from, value } = await glassix.find(`conversation ${conversationId}`, wanted, (place) => expected(glassix.call(place, { method: 'GET', path: `tickets/get/${conversationId}`, maxAnswerBytes: MAX_CONVERSATION_BYTES }), (found) => object(found).id === conversationId));
       remember(glassix, object(value), from);
+      const shown = fullConversationOf(value, from.label, lastMessages, messagesOnly);
+      // Glassix names the other end of a move by the department's id. One of the user's own departments is shown as the other answers show it, with its name.
+      for (const end of ['movedTo', 'movedFrom']) {
+        const other = object(shown[end]);
+        if (typeof other.department === 'string') {
+          const [place] = await glassix.departments(other.department).catch(() => []);
+          shown[end] = place ? { ...other, department: place.label } : other;
+        }
+      }
 
-      return JSON.stringify(fullConversationOf(value, from.label, lastMessages, messagesOnly));
+      return JSON.stringify(shown);
     },
   }),
 
@@ -385,7 +401,7 @@ export const READ_TOOLS: ReadTool[] = [
   define({
     name: 'list_users',
     title: 'List users',
-    description: 'List the users of a Glassix department: agents, bots and API users, with their status, roles and teams. A user\'s id is what search_conversations takes as an owner. The list can be long: give search to return only the users that hold a text. A user who works in the department through a wider role, as the signed-in user may, can be missing from it.' + BY_OTHERS,
+    description: 'List the users of a Glassix department: agents, bots and API users, with their status, roles and teams. A user\'s id is what search_conversations takes as an owner. To see who is on shift, give search the status Online: an empty list then means that nobody in the list is online. The list can be long: give search to return only the users that hold a text. A user who works in the department through a wider role, as the signed-in user may, can be missing from it.' + BY_OTHERS,
     input: {
       search: z.string().max(100).optional().describe('Return only users whose user name, name, job title, status, role or team holds this, in any letter case: a name, or a status such as Online. A whole user id, such as the ownerId of a conversation, returns that user.'),
       department,
@@ -416,7 +432,7 @@ export const READ_TOOLS: ReadTool[] = [
   define({
     name: 'list_canned_replies',
     title: 'List canned replies',
-    description: 'List the canned replies of a Glassix department: saved answers that agents insert into conversations. The list can be long: give search to return only the ones that hold a text. A {{name}} in a reply is a variable that Glassix fills in its own app and not here: put the real value in its place before sending the text. A reply with no text holds a picture or a file.' + BY_OTHERS,
+    description: 'List the canned replies of a Glassix department: saved answers that agents insert into conversations. The list can be long: give search to return only the ones that hold a text. A {{name}} in a reply is a variable that Glassix fills in its own app and not here: put the real value in its place before sending the text. The name says what goes there, such as {{customerName}} or {{ticketId}} (the conversation\'s id), and what follows a colon is the value to use when none is known, as in {{agent:Dana}}; ask the user for a value the conversation does not give. A reply with no text holds a picture or a file.' + BY_OTHERS,
     input: {
       search: z.string().max(100).optional().describe('Return only canned replies whose title, category or text holds this, in any letter case.'),
       department,
@@ -437,7 +453,7 @@ export const READ_TOOLS: ReadTool[] = [
     input: {
       whatsappBusinessAccountId: z.string().max(20).regex(ACCOUNT, 'Give the id of the WhatsApp business account: digits only.').describe('The id of the WhatsApp business account whose templates to list: a number. Glassix does not show it to the connector, so ask the user for it: it is in the WhatsApp settings of Glassix and in Meta Business Manager. Only an account of the company\'s WhatsApp numbers on Meta\'s Cloud API or Vonage has a list here.'),
       search: z.string().max(100).optional().describe('Return only the templates whose name or text holds this, in any letter case.'),
-      language: z.string().max(20).optional().describe('Return only the templates in this language, such as en_US or he.'),
+      language: z.string().max(20).optional().describe('Return only the templates in this language, such as en_US or he. A language alone, such as en, also finds its regions, such as en_US and en_GB.'),
       includeNotApproved: z.boolean().optional().describe('List the templates that are not approved too, with their status. They cannot be sent. Default: false.'),
       department: z.string().max(150).optional().describe('The department to ask through, by name or id. Needed when the user is in more than one department. Any department of the company sees the same account.'),
     },
@@ -445,14 +461,24 @@ export const READ_TOOLS: ReadTool[] = [
       const department = await glassix.one(wanted);
       const all = await templatesIn(glassix, department, account);
       const sought = search?.trim().toLowerCase();
-      const rows = all
-        .filter((template) => includeNotApproved || template.status === 'APPROVED')
-        .filter((template) => !language?.trim() || template.language.toLowerCase() === language.trim().toLowerCase())
+      // Meta writes a language as en or en_US. A language given alone finds its regions too.
+      const spoken = language?.trim().toLowerCase().replace('-', '_');
+      const inLanguage = (template: { language: string }): boolean => !spoken || template.language.toLowerCase() === spoken || (!spoken.includes('_') && template.language.toLowerCase().startsWith(`${spoken}_`));
+      const listed = all.filter((template) => includeNotApproved || template.status === 'APPROVED');
+      const rows = listed
+        .filter(inLanguage)
         .filter((template) => !sought || template.name.toLowerCase().includes(sought) || template.body.toLowerCase().includes(sought))
         .map((template) => shownTemplate(template, includeNotApproved));
       const hidden = includeNotApproved ? 0 : all.filter((template) => template.status !== 'APPROVED').length;
+      const languages = [...new Set(listed.map((template) => template.language))].sort();
+      // An empty list says why it may be empty: a filter that fits nothing, or templates that are waiting for approval.
+      const notes = rows.length > 0 ? [] : [
+        ...(spoken && !listed.some(inLanguage) && languages.length > 0 ? [`No template is in the language "${plainText(language as string, 20)}". The account's templates are in: ${languages.slice(0, 30).join(', ')}.`] : []),
+        ...(sought && listed.some(inLanguage) ? ['No template holds the search text in its name or its text. Leave search out to see them all.'] : []),
+        ...(hidden > 0 ? [`The account has ${hidden} templates that are not approved. includeNotApproved lists them.`] : []),
+      ];
 
-      return answer({ department: department.label, whatsappBusinessAccountId: account }, 'templates', rows, hidden > 0 && rows.length === 0 ? [`The account has ${hidden} templates that are not approved. includeNotApproved lists them.`] : []);
+      return answer({ department: department.label, whatsappBusinessAccountId: account }, 'templates', rows, notes);
     },
   }),
 

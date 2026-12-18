@@ -31,13 +31,15 @@ interface World {
   // Conversation 9, the copy in Sales. Null: it cannot be read.
   after?: Record<string, unknown> | null;
   move?: Answer;
+  // What Glassix answers when the summary is written in conversation 9.
+  summary?: Answer;
   salesTags?: unknown;
   salesFields?: unknown;
   supportFields?: unknown;
 }
 
 // Conversation 7 is in Support. A move to Sales makes conversation 9 there.
-function world({ before = {}, after = {}, move = { status: 200, body: { nextTicketId: 9 } }, salesTags = [{ name: 'VIP' }], salesFields = fields({ field2: 'Order' }), supportFields = fields({ field2: 'Order' }) }: World = {}) {
+function world({ before = {}, after = {}, move = { status: 200, body: { nextTicketId: 9 } }, summary = { status: 200, body: null }, salesTags = [{ name: 'VIP' }], salesFields = fields({ field2: 'Order' }), supportFields = fields({ field2: 'Order' }) }: World = {}) {
   return fake([SALES, SUPPORT], (request, department) => {
     const path = pathOf(request);
     const isSales = department.id === SALES.id;
@@ -57,7 +59,7 @@ function world({ before = {}, after = {}, move = { status: 200, body: { nextTick
       return { status: 200, body: isSales ? salesFields : supportFields };
     }
 
-    return path === 'tickets/setdepartment/7' ? move : { status: 404, body: null };
+    return path === 'tickets/setdepartment/7' ? move : path === 'tickets/setsummary/9' && isSales ? summary : { status: 404, body: null };
   });
 }
 
@@ -82,7 +84,7 @@ test('a conversation is moved by its own department, and the answer names the ol
   assert.match(result.done, /from Support to Sales\. It has a new id there: 9\. Use 9 from now on\./);
   assert.equal(result.conversation.owner, 'omer@acme.example');
   assert.ok(result.notes.some((note: string) => note === 'The owner was dana@acme.example; Glassix gave the new conversation to omer@acme.example, an agent available in the new department.'));
-  assert.ok(result.notes.some((note: string) => /Conversation 7 in Support was closed\. Glassix may have sent the customer the greeting of Sales/.test(note)));
+  assert.deepEqual(result.notes.slice(-2), ['Conversation 7 in Support was closed by the move, and shows where it went.', 'No greeting of Sales shows in the new conversation yet. Glassix may still send one: read the new conversation to see.']);
 });
 
 test('after a move the new conversation is read and changed in the new department without naming it', async () => {
@@ -147,7 +149,7 @@ test('a refusal of Glassix says that nothing was changed, in words the user can 
   const cases: [Answer, string, RegExp][] = [
     [{ status: 400, body: { errorMessage: 'No availablle user was found', errorCode: 'noAvailableUserFound' } }, 'none_available', /^No agent is available in Sales now, .*nothing was changed\./],
     // The list of the company's other departments in Glassix's words is not passed on.
-    [{ status: 400, body: { message: `Department with id '${SALES.id}' does not belong to company 'x'. The following ids are valid: '0bcb084b-28fa-4d2e-9471-03a418a5429c'` } }, 'other_company', /^Sales is not in the same company as Support, .*so nothing was changed\.$/],
+    [{ status: 400, body: { message: `Department with id '${SALES.id}' does not belong to company 'x'. The following ids are valid: '0bcb084b-28fa-4d2e-9471-03a418a5429c'` } }, 'other_company', /^Sales is not in the same company as Support, .*so nothing was changed\. .*open a new conversation with the customer in Sales with create_conversation/],
     [{ status: 403, body: null }, 'forbidden', /^Glassix refused the request \(HTTP 403\)/],
     [{ status: 400, body: { errorMessage: 'Cannot move ticket to department that has an active participant in the ticket', errorCode: 'TargetTenantHasActiveParticipant' } }, 'bad_request', /^Glassix did not accept the request, so nothing was changed\. Glassix said: Cannot move ticket/],
     [{ status: 500, body: { errorMessage: '', errorCode: '' } }, 'unexpected', /It is not known whether Glassix made the change: check before trying again\.$/],
@@ -182,7 +184,7 @@ test('the answer says what the move changed besides the department', async () =>
 
   const { notes } = await run(glassix, { conversationId: 7, toDepartment: 'Sales', department: 'Support' });
 
-  assert.deepEqual(notes.slice(0, -1), [
+  assert.deepEqual(notes.slice(0, -2), [
     'The owner was dana@acme.example; in the new department the conversation has no owner and waits in the queue.',
     'The state was Open; the new conversation is Pending.',
     'The tags were kept, but the new department does not list "Refund": its agents cannot add that tag themselves, and list_tags there does not show it.',
@@ -261,4 +263,49 @@ test('a move waits for the changes asked before it on the same conversation', as
   await Promise.all([first, second]);
 
   assert.deepEqual(order.slice(0, 2), ['tickets/addnote/7', 'tickets/setdepartment/7']);
+});
+
+test('the summary, which Glassix does not copy, is written again in the new conversation', async () => {
+  const before = { ticketSummary: { value: 'Double charge.\nNeeds a Hebrew speaker.' } };
+  const { glassix, state } = world({ before });
+
+  const { notes } = await run(glassix, { conversationId: 7, toDepartment: 'Sales', department: 'Support' });
+
+  assert.deepEqual(state.requests.filter((request) => pathOf(request) === 'tickets/setsummary/9').map((request) => [request.method, request.bearer?.slice(0, 10), request.body]), [['POST', 'token-1111', { summary: 'Double charge.\nNeeds a Hebrew speaker.' }]]);
+  assert.ok(notes.includes('Glassix does not copy the summary, so the connector wrote it again in the new conversation, as it was.'));
+
+  // A summary that did arrive is left alone, and a conversation with none gets none.
+  for (const each of [world({ before, after: before }), world()]) {
+    const moved = await run(each.glassix, { conversationId: 7, toDepartment: 'Sales', department: 'Support' });
+    assert.equal(each.state.requests.filter((request) => pathOf(request) === 'tickets/setsummary/9').length, 0);
+    assert.ok(moved.notes.every((note: string) => !/summary/.test(note)));
+  }
+
+  // When it cannot be written, or the new conversation cannot be read, the user is told to write it.
+  for (const each of [world({ before, summary: { status: 400, body: { message: 'no' } } }), world({ before, after: null })]) {
+    const moved = await run(each.glassix, { conversationId: 7, toDepartment: 'Sales', department: 'Support' });
+    assert.ok(moved.notes.some((note: string) => /does not copy the summary to the new conversation, and the old conversation still has it: write it there with set_summary/.test(note)));
+  }
+});
+
+test('the answer says whether the new department greeted the customer, and what became of a snooze', async () => {
+  const greeting = { type: 'IntroductionMessage', dateTime: new Date().toISOString(), text: 'Dear customer, we received your request.' };
+  // A greeting that the old conversation got long ago was copied with it, and is not a new one.
+  const copied = { ...greeting, dateTime: '2026-01-01T10:00:00Z' };
+  const greeted = await run(world({ after: { transactions: [copied, greeting] } }).glassix, { conversationId: 7, toDepartment: 'Sales', department: 'Support' });
+  assert.equal(greeted.notes.at(-1), 'Glassix sent the customer the greeting of Sales: the new conversation shows its text.');
+  assert.match((await run(world({ after: { transactions: [copied] } }).glassix, { conversationId: 7, toDepartment: 'Sales', department: 'Support' })).notes.at(-1), /^No greeting of Sales shows in the new conversation yet\./);
+  assert.match((await run(world({ after: null }).glassix, { conversationId: 7, toDepartment: 'Sales', department: 'Support' })).notes.at(-1), /^No greeting of Sales shows in the new conversation\. Glassix may still send one/);
+
+  const snoozed = { state: 'Snoozed', transactions: [{ type: 'TicketSnoozed', text: '{"byUserName":"dana@acme.example","awakeOn":"19-12-2026 09:00"}' }] };
+  const { notes } = await run(world({ before: snoozed, after: { state: 'Snoozed' } }).glassix, { conversationId: 7, toDepartment: 'Sales', department: 'Support' });
+  assert.ok(notes.includes('The conversation was snoozed until 19-12-2026 09:00, in the time of Support. The new one is snoozed too, but Glassix does not show when it opens again: read it after that time to see that it did.'));
+});
+
+test('a conversation that was already moved is not sent back to be reopened: the answer names where it went', async () => {
+  const { glassix, state } = world({ before: { state: 'Closed', movedToTicketId: 9, movedToDepartmentId: SALES.id } });
+
+  await assert.rejects(run(glassix, { conversationId: 7, toDepartment: 'Sales' }), (error: UserError) => error.code === 'closed'
+    && error.message === `Conversation 7 was moved to another department, which closed it, so nothing was changed. It goes on there as conversation 9, in the department ${SALES.id}: use that id and that department. Do not set 7 to Open: that would not bring it back, and it would leave two copies.`);
+  assert.equal(moves(state.requests).length, 0);
 });

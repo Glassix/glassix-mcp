@@ -430,7 +430,8 @@ export function apiError(status: number, body: unknown): UserError {
   // When a message could not be sent, the channel's own reason comes beside Glassix's.
   // The provider's words are another party's text. They are quoted and named, so that they cannot be read as the connector's own.
   const said = typeof serviceProviderError === 'string' ? plainText(providerReason(serviceProviderError), MAX_DETAIL_LENGTH).replaceAll('"', '\'') : '';
-  const provider = said ? ` (the channel's provider said: "${said}")` : '';
+  // A provider's "invalid token" reads like a broken sign-in. It is the department's channel that its provider refuses, so that is said.
+  const provider = said ? ` (the channel's provider said: "${said}"; that is about the department's channel at its provider, not about the user's sign-in)` : '';
   const detail = reason ? ` Glassix said: ${plainText(reason, MAX_DETAIL_LENGTH)}${provider}` : '';
 
   switch (status) {
