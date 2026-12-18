@@ -10,7 +10,7 @@ export const SUPPORT_TOO = { id: '33333333-3333-4333-8333-333333333333', name: '
 // Stands in for the session and for the Glassix API. Each department gets its own access token, and a token can be ended.
 type Answer = { status: number; body: unknown; isUnread?: boolean; file?: { bytes: Buffer; contentType: string } };
 
-export function fake(departments: Department[], answerOf: (request: HttpRequest, department: Department) => Answer | Promise<Answer> = () => ({ status: 200, body: {} })) {
+export function fake(departments: Department[], answerOf: (request: HttpRequest, department: Department) => Answer | Promise<Answer> = () => ({ status: 200, body: {} }), filesFolder?: string) {
   const state = {
     requests: [] as HttpRequest[],
     minted: 0,
@@ -51,5 +51,5 @@ export function fake(departments: Department[], answerOf: (request: HttpRequest,
     return answerOf(request, department);
   };
 
-  return { state, glassix: new Glassix(send, session, () => state.clock) };
+  return { state, glassix: new Glassix(send, session, () => state.clock, filesFolder) };
 }

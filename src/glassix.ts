@@ -18,6 +18,7 @@ export interface ApiRequest {
   path: string;
   query?: Record<string, string>;
   body?: unknown;
+  raw?: { contentType: string; bytes: Buffer };
   maxAnswerBytes?: number;
   timeoutMs?: number;
   // The answer is a file: call returns its bytes and kind, as { bytes, contentType }.
@@ -80,6 +81,8 @@ export class Glassix {
     private readonly send: Send,
     private readonly session: Pick<Session, 'accessToken' | 'departments' | 'family' | 'forgetAccessToken' | 'signInId' | 'userId' | 'userName'>,
     private readonly now: () => number = Date.now,
+    // The one folder that files from the computer may be sent from: the GLASSIX_FILES_FOLDER setting the server was started with. Nothing else sets it.
+    readonly filesFolder?: string,
   ) {}
 
   // The departments a request goes to: the one that was named, by name or id, or all of the user's.
@@ -127,7 +130,7 @@ export class Glassix {
     return (await this.departments(wanted))[0] as Place;
   }
 
-  async call(department: Department, { method, path, query, body, maxAnswerBytes = MAX_API_ANSWER_BYTES, timeoutMs = API_TIMEOUT_MS, isFile = false }: ApiRequest): Promise<unknown> {
+  async call(department: Department, { method, path, query, body, raw, maxAnswerBytes = MAX_API_ANSWER_BYTES, timeoutMs = API_TIMEOUT_MS, isFile = false }: ApiRequest): Promise<unknown> {
     if (!PATH.test(path)) {
       throw new Error('The path of a request is not one this server builds.');
     }
@@ -139,7 +142,7 @@ export class Glassix {
       const family = await this.session.family();
       // Getting a token can take a while, and the call may have been cancelled meanwhile.
       stopIfCancelled();
-      const { status, body: answer, isUnread, file } = await this.send({ method, path: fullPath, body, bearer, family, timeoutMs, maxAnswerBytes, ...(isFile ? { isFile } : {}) });
+      const { status, body: answer, isUnread, file } = await this.send({ method, path: fullPath, body, ...(raw ? { raw } : {}), bearer, family, timeoutMs, maxAnswerBytes, ...(isFile ? { isFile } : {}) });
       // Some endpoints answer a change with no content.
       if (SUCCESS.includes(status)) {
         if (isFile) {
@@ -420,10 +423,10 @@ function providerReason(text: string): string {
 
 // Turns a refusal of the public API into a message the user can act on. The API has several shapes for the reason, depending on the endpoint.
 export function apiError(status: number, body: unknown): UserError {
-  const { message, ErrorMessage: errorMessage, errorMessage: itsMessage, Message: otherMessage, errors, title, serviceProviderError } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  const { message, ErrorMessage: errorMessage, errorMessage: itsMessage, Message: otherMessage, errors, title, error: errorText, serviceProviderError } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
   // The same reason can come once for every field it is about.
   const invalid = typeof errors === 'object' && errors !== null ? [...new Set(Object.values(errors).flat().filter((reason) => typeof reason === 'string'))].join(' ') : '';
-  const reason = [invalid, message, errorMessage, itsMessage, otherMessage, title].find((text): text is string => typeof text === 'string' && text.trim().length > 0);
+  const reason = [invalid, message, errorMessage, itsMessage, otherMessage, title, errorText].find((text): text is string => typeof text === 'string' && text.trim().length > 0);
   // When a message could not be sent, the channel's own reason comes beside Glassix's.
   // The provider's words are another party's text. They are quoted and named, so that they cannot be read as the connector's own.
   const said = typeof serviceProviderError === 'string' ? plainText(providerReason(serviceProviderError), MAX_DETAIL_LENGTH).replaceAll('"', '\'') : '';

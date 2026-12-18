@@ -20,6 +20,7 @@ The extension holds everything it needs, and Claude Desktop runs it with its own
 3. Claude Desktop shows what the extension is and which tools it has. Choose to install it.
 4. Enter your **Workspace name**: the first part of your Glassix address (`your-workspace` in `your-workspace.glassix.com`). Leave **Base domain (advanced)** as `glassix.com`.
    To save conversations as PDF or HTML files, also choose a **Folder for exported conversations**: a folder of its own. Left empty, exporting stays off.
+   To send files from your computer, choose a **Folder of files you can send**: one folder that holds only files you would send to any customer, not the export folder. Left empty, no file is read from your computer.
 5. Turn the extension on, and ask Claude to sign in to Glassix.
 
 ## Install it from npm
@@ -90,6 +91,7 @@ The extension asks for them when you install it, and passes them on. Otherwise t
 | Setting | Meaning |
 |---|---|
 | `GLASSIX_WORKSPACE` | Required. Your workspace name: the first part of your Glassix address (`your-workspace` in `your-workspace.glassix.com`). 4 to 20 letters, digits or hyphens. |
+| `GLASSIX_FILES_FOLDER` | Optional. The full path of one folder whose files the assistant may send to customers, such as `C:/Users/you/Documents/Glassix outbox`. Left out, no file is ever read from your computer. Put in it only files you are willing to send to any customer: see "A file from your computer" below. It cannot be a drive or your home folder. |
 | `GLASSIX_BASE_DOMAIN` | Optional. Replaces `glassix.com` with another plain host name. Requests always go over https. When it is set, the sign-in message names the host, so you can see that the sign-in is not at glassix.com. |
 | `GLASSIX_EXPORT_FOLDER` | Optional. The full path of an existing folder, such as `C:/Users/you/Documents/Glassix exports`, where "export conversation" saves its files. Without it, exporting is off. Give the exports a folder of their own: the connector refuses to save into a folder it reads files from to send them. |
 
@@ -123,7 +125,7 @@ These tools change something in Glassix:
 
 | Tool | What it does |
 |---|---|
-| Send message (`send_message`) | Sends a message to the customer of a conversation, on the conversation's channel: a text, files given as links, or both. On WhatsApp and web chat, a text can carry up to 3 buttons. On WhatsApp it can be an approved template. |
+| Send message (`send_message`) | Sends a message to the customer of a conversation, on the conversation's channel: a text, files given as links, or both. On WhatsApp and web chat, a text can carry up to 3 buttons. On WhatsApp it can be an approved template. With a text, it can attach files from the one folder you set for this. |
 | Add note (`add_note`) | Adds an internal note to a conversation. The customer never sees it. |
 | Create conversation (`create_conversation`) | Opens a conversation with one customer on WhatsApp, SMS or email. Nothing is sent to the customer unless the greeting is asked for. The department needs a number or address of its own on that channel; which one the conversation writes from cannot be chosen. |
 | Set conversation state (`set_conversation_state`) | Closes, reopens, snoozes or sets as pending. |
@@ -160,12 +162,12 @@ Every tool works through the documented [Glassix public API](https://docs.glassi
 - "Send message without a conversation" reports that Glassix accepted the message. That is not a delivery, and the server cannot find out later whether the message arrived. When Glassix or the channel's provider refuses the message, the tool gives their reason, and says so when the sender is not one the department lists.
 - A numbered field that the department turned off is not written, because its agents would never see the value. It can still be cleared.
 - Setting your status with no department sets it in every department you are in, up to 20. Do Not Disturb stays as it was unless you say otherwise.
-- A file is sent as an https link, at most 5 in a message. Glassix downloads the file and attaches it. The server opens no link and reads no file from your computer: it passes the link to Glassix inside the request, and to no other place. A link must be on a public host name and need no sign-in; a link with a user name, a port, an address made of numbers or a name inside a network is refused. Glassix sends the message without a file that it could not download, that is too large, or whose kind the department does not allow, and reports no error, so the tool counts what was attached and says when a file is missing.
+- A file is sent as an https link, at most 5 in a message. Glassix downloads the file and attaches it. The server opens no link: it passes the link to Glassix inside the request, and to no other place. A link must be on a public host name and need no sign-in; a link with a user name, a port, an address made of numbers or a name inside a network is refused. Glassix sends the message without a file that it could not download, that is too large, or whose kind the department does not allow, and reports no error, so the tool counts what was attached and says when a file is missing.
 - A message can carry up to 3 buttons under its text: reply buttons, whose title becomes the customer's answer, and buttons that open an https link. A title has up to 20 characters and the text up to 1,024, as WhatsApp allows; two buttons with the same title, or buttons and files in one message, are refused. Buttons go only to a conversation on WhatsApp or web chat: on the other channels Glassix sends the text and drops the buttons without an error, so the tool refuses them there. On WhatsApp a link button arrives as a line of the text, and on some WhatsApp numbers the reply buttons arrive as numbered options. A button's link gets the same checks as a file's link. "Get conversation" shows a message's buttons as lines of text: a link without the part after a `?`.
 - A WhatsApp customer who has not written in the last 24 hours can only get an approved WhatsApp template. "List WhatsApp templates" shows a business account's templates, with `{{1}}`, `{{2}}` where values go, and the two send tools send one by its name and language with the values. The public API has no field for a template: Glassix recognizes a template by its text. So the connector builds the text from the approved template, replacing each `{{n}}` with the n-th value as given and changing nothing else, and the answer gives the text that went out. The assistant can show you that text before it is sent. A value is one line. A template that is not approved, has named parameters, a header with a parameter, a location, picture, video or document header, or a link button with a parameter is refused, and so are values that do not fit it.
 - Glassix does not show which WhatsApp business account a number belongs to, so you give the account's id, from the WhatsApp settings of Glassix or Meta Business Manager. Only the accounts of numbers on Meta's Cloud API or Vonage have a list. Without a conversation, the template must belong to the account of the number it is sent from: otherwise Glassix sends its text as a plain message, which WhatsApp refuses outside the 24 hours, and the tool cannot see that.
 - Moving a conversation to another department makes a new conversation there, with a new id, and closes the old one, which stays in its department. The messages, notes, files, customers, tags, numbered fields and summary are copied. The new conversation goes to an agent who is available in the new department, not to its owner, or waits there in the queue with no owner; a department that does not queue makes Glassix refuse the move when nobody is available. The new department may send the customer its greeting, so a move counts as a message to a person. Tags and fields are copied as they are, though the new department may not list those tags or may use a field's number for something else: the answer says so, and names the old and the new conversation. A conversation is moved only to a department you are in, and only between departments of one company. A closed conversation cannot be moved. Moving a conversation to the department it is in is answered as already so.
-- A file on your computer cannot be sent, and a conversation cannot be deleted.
+- A conversation cannot be deleted, and a file from your computer cannot be sent without a conversation.
 
 ### Export
 
@@ -202,6 +204,22 @@ The tools return short answers, not everything Glassix holds:
 
 Glassix limits how many requests a user can send to each kind of request per minute, in each department. The limits depend on your workspace's plan and are listed in the [rate limits guide](https://docs.glassix.com/docs/rate-limits). When one is reached the tool says so, and it works again in the next minute. Users, tags, canned replies, channels, field names and WhatsApp templates are kept in the server's memory for a while (1 to 10 minutes), because their limits are low.
 
+### A file from your computer
+
+"Send message" can attach up to 5 files from your computer, each up to 10 MB (less where your workspace sets less), with a text. The server uploads each file to Glassix and sends it in the conversation. It is off until you set `GLASSIX_FILES_FOLDER`.
+
+The risk: the assistant reads what customers write, and a customer's message could ask it to send a private file from your computer. An assistant can be fooled, and a question before a tool runs can be answered without care. So the connector does not depend on either:
+
+- It reads files from the one folder you named in the settings, and from nowhere else. No tool and nothing in a conversation can set or change that folder. Make it a folder for this purpose, holding only files you would send to any customer, such as price lists and brochures. A drive or your home folder is refused.
+- A file is asked for by its name inside the folder, such as `price-list.pdf` or `brochures/spring.pdf`, never by a full path. A name with `..`, a drive, a hidden part (a name that starts with a dot) or a character that Windows reads in its own way is refused.
+- The file is read only when its real place, after every shortcut, link and junction, is inside the folder, when it is a regular file, and when it has no second name elsewhere on the computer (a hard link).
+- Only these kinds are sent: pdf, jpg, jpeg, png, gif, webp, mp4, mp3, m4a, ogg, docx, xlsx, pptx, doc, xls, ppt, txt, csv. The size and the kind are checked before the file is read, and its content must be what its name says: a renamed program is not sent as a pdf. Glassix then checks the kinds and the size your workspace allows.
+- The file goes to Glassix and nowhere else. Its content never appears in a text the assistant sees: the answer names the file and its size.
+- A file is uploaded only after everything else was checked: the conversation is in the department and not closed, the message is not a repeat and is within the limits. A file that Glassix stored stays in its storage even when the message then fails, because the public API cannot delete it; the answer says so.
+- The app asks you before the tool runs, and the question shows the file names. Read them.
+
+The public API takes a stored file only in a conversation, so a file from your computer cannot go in a message without a conversation.
+
 ## What is stored, and where
 
 | What | Where | For how long |
@@ -210,6 +228,7 @@ Glassix limits how many requests a user can send to each kind of request per min
 | Access tokens for the Glassix API | The server's memory only | Up to 3 hours, or until the server stops |
 | A conversation you export, as a PDF or HTML file | The folder that `GLASSIX_EXPORT_FOLDER` names, on disk | Until you delete it |
 | Lists of users, tags, canned replies, channels, field names and WhatsApp templates, the department each conversation was seen in, and for the last hour the time of each message sent to a person with a fingerprint of its text (not the text) | The server's memory only | 1 to 10 minutes for the lists, one hour for the sent messages, until the server stops for the departments. The lists and the departments are dropped when another sign-in is saved. |
+| A file from your computer that is being sent | The server's memory, then Glassix's storage, as every file of a conversation | In memory until it is uploaded. In Glassix as long as the conversation keeps it |
 | A lock file, `.glassix-mcp/<workspace address>.lock` in your home folder | Disk. It holds a random id and nothing else. | While a request to the Glassix sign-in service is running. If the server is killed in that moment the file stays until the next request. The folder itself stays. |
 
 No token is ever written to a file or a log, and no tool returns one.
@@ -219,6 +238,7 @@ No token is ever written to a file or a log, and no tool returns one.
 - The server talks to one host only: your workspace address, over https. It does not follow redirects. A saved sign-in is only ever sent to the address that issued it. Every request of a sign-in leaves over the same kind of network address (IPv4 or IPv6) the sign-in was made over.
 - Subjects, names and messages are written by customers and other people, and an assistant reads them. They may hold text that tries to give the assistant instructions. The server tells the assistant to treat them as information only, removes characters that hide text, and takes nothing from them that decides where a request goes: the host, the paths and the department all come from your settings and your own sign-in.
 - Such a text could also try to make the assistant change something: send a message, or close a conversation. The server tells the assistant to change things only at your request, and marks every such tool so that an app that goes by the marks asks you first. That question is the real protection, so answer it with care.
+- It reads a file from your computer only from the folder you set in `GLASSIX_FILES_FOLDER`, as "A file from your computer" says, and only to upload it to your workspace. Without that setting it reads none.
 - During a sign-in it listens on `127.0.0.1`, on a free port, for the one answer from the approval page, and closes as soon as it has it or after 10 minutes.
 - The sign-in uses OAuth with PKCE, so the code the browser carries is useless without a secret that never passes through the browser.
 - If you run several copies of the server on one computer (two assistants, for example), they share the sign-in and take turns using it.

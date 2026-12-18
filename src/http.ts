@@ -11,6 +11,8 @@ export interface HttpRequest {
   // Starts with "/". This server builds it from checked values. It is never an address taken from an answer.
   path: string;
   body?: unknown;
+  // A body that is not JSON, such as a file's upload, with its own content type. It is sent as it is, in place of body.
+  raw?: { contentType: string; bytes: Buffer };
   bearer?: string;
   // The kind of network address to connect over. Left out, the system picks.
   family?: Family;
@@ -33,14 +35,14 @@ const MAX_ANSWER_BYTES = 64 * 1024;
 
 // Sends over https to one host only. It never follows a redirect, so a token cannot be sent anywhere but the host it came from.
 export function httpsSend(host: string): Send {
-  return ({ method, path, body, bearer, family, timeoutMs = REQUEST_TIMEOUT_MS, maxAnswerBytes = MAX_ANSWER_BYTES, isFile = false }) =>
+  return ({ method, path, body, raw, bearer, family, timeoutMs = REQUEST_TIMEOUT_MS, maxAnswerBytes = MAX_ANSWER_BYTES, isFile = false }) =>
     new Promise((resolve, reject) => {
-      const text = body === undefined ? null : JSON.stringify(body);
+      const text = raw ? raw.bytes : body === undefined ? null : JSON.stringify(body);
       const headers = {
         Accept: isFile ? '*/*' : 'application/json',
         'User-Agent': 'glassix-mcp',
         // A request that changes something says how long its body is, also when it has none.
-        ...(text === null ? (method === 'GET' ? {} : { 'Content-Length': 0 }) : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) }),
+        ...(text === null ? (method === 'GET' ? {} : { 'Content-Length': 0 }) : { 'Content-Type': raw ? raw.contentType : 'application/json', 'Content-Length': Buffer.byteLength(text) }),
         ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
       };
       // The certificate is always checked, whatever the environment says.
