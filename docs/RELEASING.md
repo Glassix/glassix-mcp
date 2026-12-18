@@ -2,12 +2,13 @@
 
 How to publish a new version, what has to be set on npm and GitHub for it to work, and what to do when something goes wrong.
 
-Each version comes out in two forms, from the same commit:
+Each version comes out in three forms, from the same commit:
 
 | Form | Where | Made by | Goes live when |
 | --- | --- | --- | --- |
 | npm package `glassix-mcp` | [npmjs.com/package/glassix-mcp](https://www.npmjs.com/package/glassix-mcp) | the **Publish to npm** workflow (`.github/workflows/publish-npm.yml`), when a version tag is pushed | an owner of the package approves the staged version on npmjs.com |
 | Claude Desktop extension `glassix-mcp-<version>.mcpb` | the [GitHub release](https://github.com/Glassix/glassix-mcp/releases) of the tag | the **Claude Desktop extension** workflow (`.github/workflows/extension.yml`), when the release is published | the release is published |
+| Claude plugin `glassix` | this repository, which is its marketplace (`.claude-plugin/marketplace.json`, the plugin in `plugin/`), and Anthropic's directory on claude.ai | nothing is built: `plugin/.claude-plugin/plugin.json` starts the npm package at the version it names | for the repository's marketplace, when the version reaches `main`; for the directory, when you point it at the new tag and its review passes |
 
 No npm token exists anywhere: not in the repository, not in GitHub secrets, not on anyone's computer. The workflow proves who it is to npm with GitHub's OIDC token ([trusted publishing](https://docs.npmjs.com/trusted-publishers)), and npm signs a [provenance statement](https://docs.npmjs.com/generating-provenance-statements) that ties the package to the commit and the workflow run. Do not create an npm access token to get around a problem: fix the setting instead (see [Troubleshooting](#troubleshooting)).
 
@@ -28,7 +29,7 @@ Choose the number with [semantic versioning](https://semver.org): a new tool or 
    npm version 0.8.0 --no-git-tag-version
    ```
 
-2. Set the same version in `manifest.json` (`"version"`) and in `src/index.ts` (the server's `version`). `test/release.test.ts` fails when the four disagree.
+2. Set the same version in `manifest.json` (`"version"`), in `src/index.ts` (the server's `version`) and in `plugin/.claude-plugin/plugin.json`, twice: its `version` and the package it starts, `glassix-mcp@0.8.0` in `mcpServers.glassix.args`. `test/release.test.ts` fails when they disagree.
 3. Change the version in the README's examples (`glassix-mcp@0.7.0` and `build/glassix-mcp-0.7.0.mcpb`). Search for the old number to find them all.
 4. If you added, removed or renamed a tool, list it in `manifest.json`'s `tools`, with a one-line description. The tests compare the list with the tools the server registers.
 5. Run the checks:
@@ -39,7 +40,9 @@ Choose the number with [semantic versioning](https://semver.org): a new tool or 
    npm run bundle
    ```
 
-6. Open the pull request and merge it into `main`.
+6. Open the pull request and merge it into `main`, when you are ready to push the tag and approve the version on npm right away (steps 2 and 3).
+
+The plugin names the npm version exactly, and the repository's marketplace follows `main`. From the merge until the npm approval, someone who installs or updates the plugin gets a version that npm does not have yet, and its server does not start. Keep that time short.
 
 Before you tag, you can run both workflows by hand on `main` (Actions → the workflow → Run workflow). Run that way they test and build everything and publish nothing: the npm workflow ends with `npm publish --dry-run`, and the extension workflow builds and tests the extension on Windows x64 and arm64 and macOS arm64 and x64.
 
@@ -112,6 +115,12 @@ It prints the number of tools and `who_am_i: Not signed in…`.
 
 For the extension, download the `.mcpb` from the release, compare its SHA-256 with the `.sha256` file (`Get-FileHash` in PowerShell, `shasum -a 256` on macOS), and install it in Claude Desktop (Settings → Extensions, or open the file).
 
+### 6. Update the plugin in Anthropic's directory
+
+Once the plugin is listed in [Anthropic's directory](https://claude.ai/directory), the directory follows one tag of this repository (see [In Anthropic's directory](#in-anthropics-directory)). After the npm approval, whoever submitted the plugin opens the plugin at [claude.ai/directory/manage](https://claude.ai/directory/manage), changes **Branch or tag** on its Settings tab to the new tag, `v0.8.0`, and validates. The new version goes through the directory's checks and review before people get it.
+
+Users of the repository's marketplace get the new version from `main` with `/plugin marketplace update glassix`, or by themselves if they turned on automatic updates.
+
 ## What has to be set up
 
 These settings make the release work. Check them when a release fails, and set them again if the repository or the package is ever recreated.
@@ -137,6 +146,19 @@ The trusted publisher's fields cannot be edited: to change one, delete the trust
 - `package.json`: `repository.url` is exactly `git+https://github.com/Glassix/glassix-mcp.git`, and `publishConfig` is `{ "access": "public", "provenance": true }`. npm compares the URL with the repository that the OIDC token names.
 - `.github/workflows/publish-npm.yml`: the file name, the `environment: npm` of the `publish` job, and its `id-token: write` permission are what the trusted publisher checks. The job installs npm 11.21.3, because `npm stage publish` needs npm 11.15.0 or later.
 - The GitHub Actions are pinned by commit id. When you update one, pin the new commit id and keep the version in the comment.
+
+### In Anthropic's directory
+
+The plugin is submitted once, at [claude.ai/directory/manage](https://claude.ai/directory/manage): **Submit new** → **Plugin bundle**, repository `Glassix/glassix-mcp`, plugin path `plugin`, and as **Branch or tag** the tag of the latest release. Following a tag, and not `main`, means the directory never offers a plugin whose npm version has not been approved yet. The plugin came after the tag `v0.7.0`, so until the next release has a tag that holds it, give `main` (its plugin names 0.7.0, which is on npm), and change it to the tag at that release. Submitting needs a paid Claude plan; in a Team or Enterprise organisation, an Owner submits. The submitter's GitHub account, connected on claude.ai, needs push access to the repository.
+
+Before submitting, check the plugin with Claude Code:
+
+```
+claude plugin validate ./plugin --strict
+claude plugin validate . --strict
+```
+
+The directory's own checks are stricter. Among them: the plugin starts `npx` with `-y` and an exact version, with no `cmd /c`; the plugin folder holds only text files and images; its README has at least 40 words; and no setting is a secret. The listing's icon is `plugin/.claude-plugin/icon.png`, a square PNG of 512 to 2048 pixels; the directory takes it the first time the plugin is saved or submitted, and later changes to the file do not change the listing.
 
 ## Troubleshooting
 
@@ -218,6 +240,14 @@ npx was run inside this repository's folder. There, `glassix-mcp` is the project
 
 npm prints this on every publish, about access tokens in general. This release uses none, so it changes nothing here.
 
+### The plugin's server does not start
+
+In Claude Code, `claude mcp list` shows the server as `plugin:glassix:glassix` and says whether it connected.
+
+- The version that `plugin.json` names is not on npm yet (`npm view glassix-mcp versions`): approve it on npmjs.com, or wait for the approval.
+- Node.js 22 or later is missing on that computer: `node --version`.
+- The workspace is not set: `/plugin configure glassix@glassix` in Claude Code, or `claude plugin configure glassix@glassix`, then restart Claude Code. An optional setting left empty reaches the server as its default (`glassix.com` for the base domain, nothing for the folders).
+
 ### The repository was renamed or moved
 
-Change `repository`, `homepage` and `bugs` in `package.json`, the links in `manifest.json` and the README, and the trusted publisher on npmjs.com (delete and add it again with the new name). Then release a new version: until then, npm still shows the old address.
+Change `repository`, `homepage` and `bugs` in `package.json`, the links in `manifest.json`, in `plugin/.claude-plugin/plugin.json` and in both READMEs, the repository in Anthropic's directory, and the trusted publisher on npmjs.com (delete and add it again with the new name). Then release a new version: until then, npm still shows the old address.

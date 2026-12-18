@@ -1,0 +1,16 @@
+{
+  "name": "glassix",
+  "owner": {
+    "name": "Glassix",
+    "url": "https://www.glassix.com"
+  },
+  "description": "Glassix plugins for Claude.",
+  "plugins": [
+    {
+      "name": "glassix",
+      "source": "./plugin",
+      "description": "Work with your Glassix conversations from Claude: read them, answer customers, assign, tag, move and export them.",
+      "category": "productivity"
+    }
+  ]
+}

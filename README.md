@@ -23,6 +23,16 @@ The extension holds everything it needs, and Claude Desktop runs it with its own
    To send files from your computer, choose a **Folder of files you can send**: one folder that holds only files you would send to any customer, not the export folder. Left empty, no file is read from your computer.
 5. Turn the extension on, and ask Claude to sign in to Glassix.
 
+## Install it in Claude Code, as a plugin
+
+This repository is also a plugin marketplace. In Claude Code (2.1.275 or later):
+
+```
+/plugin install glassix --marketplace Glassix/glassix-mcp
+```
+
+or, from a terminal, `claude plugin marketplace add Glassix/glassix-mcp` and then `claude plugin install glassix@glassix`. Claude Code asks for the same settings as the extension, and starts the server from npm at the version the plugin names; it needs Node.js 22 or later. To change a setting later: `/plugin configure glassix@glassix`. The plugin is in [plugin/](plugin/).
+
 ## Install it from npm
 
 The package is [`glassix-mcp`](https://www.npmjs.com/package/glassix-mcp). Each version is published from this repository by a GitHub workflow, and npm shows its provenance: the commit and the workflow run that built it.
