@@ -145,7 +145,7 @@ test('a closed conversation is not moved, and Glassix is not asked', async () =>
 
 test('a refusal of Glassix says that nothing was changed, in words the user can act on', async () => {
   const cases: [Answer, string, RegExp][] = [
-    [{ status: 400, body: { errorMessage: 'No availablle user was found', errorCode: 'noAvailableUserFound' } }, 'none_available', /^No agent is available in Sales now, .* so nothing was changed\./],
+    [{ status: 400, body: { errorMessage: 'No availablle user was found', errorCode: 'noAvailableUserFound' } }, 'none_available', /^No agent is available in Sales now, .*nothing was changed\./],
     // The list of the company's other departments in Glassix's words is not passed on.
     [{ status: 400, body: { message: `Department with id '${SALES.id}' does not belong to company 'x'. The following ids are valid: '0bcb084b-28fa-4d2e-9471-03a418a5429c'` } }, 'other_company', /^Sales is not in the same company as Support, .*so nothing was changed\.$/],
     [{ status: 403, body: null }, 'forbidden', /^Glassix refused the request \(HTTP 403\)/],
@@ -186,7 +186,7 @@ test('the answer says what the move changed besides the department', async () =>
     'The owner was dana@acme.example; in the new department the conversation has no owner and waits in the queue.',
     'The state was Open; the new conversation is Pending.',
     'The tags were kept, but the new department does not list "Refund": its agents cannot add that tag themselves, and list_tags there does not show it.',
-    'field2 kept its text under its number: it is "Order number" in Support and "Region" in Sales.',
+    'field2 kept its text under its number: in Support it is "Order number", in Sales it is "Region".',
     'field5 kept its text, but the new department has turned field5 off, so its agents do not see it.',
   ]);
 });

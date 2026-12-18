@@ -6,7 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { AsyncEntry } from '@napi-rs/keyring';
 import { z } from 'zod';
-import { type Config, readConfig, UserError } from './config.js';
+import { type Config, readConfig, setting, UserError } from './config.js';
 import { EXPORT_TOOL } from './export.js';
 import { cancelling, Glassix, labelled, MAX_DEPARTMENTS_AT_ONCE } from './glassix.js';
 import { httpsSend } from './http.js';
@@ -215,7 +215,7 @@ for (const { name, title, description, input, destructive, run } of [...WRITE_TO
 server.registerTool(
   EXPORT_TOOL.name,
   { title: EXPORT_TOOL.title, description: EXPORT_TOOL.description, inputSchema: z.strictObject(EXPORT_TOOL.input), annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } },
-  tool((current, args: unknown) => EXPORT_TOOL.run(current.glassix, args, { workspace: current.config.workspace, folder: current.config.exportFolder, readFolders: [process.env.GLASSIX_FILES_FOLDER ?? ''] })),
+  tool((current, args: unknown) => EXPORT_TOOL.run(current.glassix, args, { workspace: current.config.workspace, folder: current.config.exportFolder, readFolders: [setting(process.env, 'GLASSIX_FILES_FOLDER')] })),
 );
 
 await server.connect(new StdioServerTransport());

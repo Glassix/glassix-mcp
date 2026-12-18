@@ -76,7 +76,8 @@ async function differences(glassix: Glassix, from: Place, to: Place, before: Jso
       if (there?.isOff) {
         notes.push(`${field} kept its text, but the new department has turned ${field} off, so its agents do not see it.`);
       } else if (here && there && here.title.toLowerCase() !== there.title.toLowerCase()) {
-        notes.push(`${field} kept its text under its number: it is "${here.title || 'untitled'}" in ${from.label} and "${there.title || 'untitled'}" in ${to.label}.`);
+        const named = (title: string, department: Place): string => (title ? `in ${department.label} it is "${title}"` : `in ${department.label} it has no name`);
+        notes.push(`${field} kept its text under its number: ${named(here.title, from)}, ${named(there.title, to)}.`);
       }
     }
 
@@ -94,7 +95,7 @@ export const MOVE_TOOLS: WriteTool[] = [
     title: 'Move conversation to another department',
     description:
       'Move a Glassix conversation to another of the signed-in user\'s departments. Glassix makes a new conversation there, with a NEW id, holding the messages, notes, files, customers, tags, fields and summary, and closes the old one, which stays in the old department. '
-      + 'The new conversation is given to an agent who is available in the new department, not to its current owner: when nobody is available there, Glassix refuses the move. The new department may send the customer its greeting. '
+      + 'The new conversation is given to an agent who is available in the new department, not to its current owner, or waits there in the queue with no owner; a department that does not queue makes Glassix refuse the move when nobody is available. The new department may send the customer its greeting. '
       + 'Tags and numbered fields are copied as they are, though the new department may not list those tags or may use the field numbers for other things. A closed conversation cannot be moved. Use the new id for anything after the move.' + BY_REQUEST,
     destructive: true,
     input: {
@@ -139,7 +140,7 @@ export const MOVE_TOOLS: WriteTool[] = [
 
         // Glassix gives the conversation to an agent of the new department, and refuses the move when it finds none.
         if (error instanceof UserError && error.code === 'bad_request' && /no avail\w* user/i.test(error.message)) {
-          throw new UserError(`No agent is available in ${to.label} now, and Glassix moves a conversation only to an available agent, so nothing was changed. Try again when an agent there is online.`, 'none_available');
+          throw new UserError(`No agent is available in ${to.label} now, and that department does not keep conversations in a queue, so Glassix refused the move and nothing was changed. Try again when an agent there is online.`, 'none_available');
         }
 
         throw error;

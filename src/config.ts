@@ -18,6 +18,13 @@ export class UserError extends Error {
   }
 }
 
+// A setting as the client passed it. A desktop extension passes an optional setting the user left empty as its own placeholder, "${user_config.…}": that is no setting.
+export function setting(env: Record<string, string | undefined>, name: string): string {
+  const value = (env[name] ?? '').trim();
+
+  return value.startsWith('${') ? '' : value;
+}
+
 const WORKSPACE = /^[a-z0-9-]{4,20}$/;
 const HOST_NAME = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const MAX_HOST_LENGTH = 253;
@@ -34,7 +41,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     throw new UserError(`GLASSIX_BASE_DOMAIN must be a plain host name such as ${DEFAULT_BASE_DOMAIN}, with no https://, port or path.`);
   }
 
-  const exportFolder = (env.GLASSIX_EXPORT_FOLDER ?? '').trim();
+  const exportFolder = setting(env, 'GLASSIX_EXPORT_FOLDER');
 
   return { workspace, host, isDefaultDomain: baseDomain === DEFAULT_BASE_DOMAIN, ...(exportFolder ? { exportFolder } : {}) };
 }
