@@ -295,14 +295,57 @@ export const filesOf = (attachments: unknown): string[] => some(attachments).map
   return [label(originalFileName) || label(fileIdentifier), label(kind)].filter(Boolean).join(', ');
 }).filter(Boolean);
 
+const MAX_BUTTON_LENGTH = 100;
+const MAX_LINK_SHOWN = 300;
+// A link as a reader may see it: its place without the query and the fragment, which can carry a token. Anything that is not a web link is not shown.
+function shownLink(value: unknown): string {
+  try {
+    const { protocol, host, pathname } = new URL(typeof value === 'string' ? value.trim().slice(0, 4_000) : '');
+
+    return protocol === 'https:' || protocol === 'http:' ? plainText(`${protocol}//${host}${pathname === '/' ? '' : pathname}`, MAX_LINK_SHOWN) : '';
+  } catch {
+    return '';
+  }
+}
+
+// The cards and buttons of a message, which Glassix keeps beside its text: the cards' own words, and each button as one line a reader can follow.
+// A reply button is its title, a link button its title and the place it opens, a phone button its title and number. Pictures are not shown.
+export function buttonsOf(payload: unknown): { text: string; buttons: string[] } {
+  const { templates, quickReplies } = object(payload);
+  const words: string[] = [];
+  const buttons: string[] = [];
+  const titled = (value: unknown): string => (typeof value === 'string' ? plainText(fromGlassix(value), MAX_BUTTON_LENGTH) : '');
+  for (const card of some(templates)) {
+    const { title, subtitle, buttons: cardButtons, itemsList } = object(card);
+    words.push(...[title, subtitle].map((value) => (typeof value === 'string' ? cleanText(fromGlassix(value), MAX_MESSAGE_LENGTH) : '')).filter(Boolean));
+    for (const button of [...some(cardButtons), ...some(object(itemsList).items)]) {
+      const { title: buttonTitle, type: kind, uri, phoneNumber } = object(button);
+      const shown = titled(buttonTitle);
+      const link = kind === 'web_url' ? shownLink(uri) : '';
+      const phone = kind === 'phone_number' ? label(phoneNumber, 40) : '';
+      const line = link ? `${shown || 'Link'} (link: ${link})` : phone ? `${shown || 'Call'} (phone: ${phone})` : shown;
+      if (line) {
+        buttons.push(line);
+      }
+    }
+  }
+
+  buttons.push(...some(quickReplies).map((reply) => titled(object(reply).title)).filter(Boolean));
+
+  return { text: words.join('\n\n'), buttons: buttons.slice(0, MAX_INNER_ITEMS) };
+}
+
 function messageOf(transaction: unknown): Json {
-  const { dateTime, type, text, html, status, fromParticipant, fromProtocolType, attachments } = object(transaction);
+  const { dateTime, type, text, html, status, fromParticipant, fromProtocolType, attachments, payload } = object(transaction);
   const sender = object(fromParticipant);
   const isNote = type === 'Note';
   const isMessage = isToCustomer(type);
   const fromHtml = typeof html === 'string' && html.trim() ? htmlToText(html) : '';
+  // A message with buttons keeps its words in its card, and often has no text of its own.
+  const cards = isMessage ? buttonsOf(payload) : { text: '', buttons: [] };
+  const own = typeof text === 'string' && text.trim() ? fromGlassix(text) : fromHtml;
   // Glassix keeps a note whole in its html only.
-  const body = isNote ? fromHtml || noteText(text) : !isMessage ? '' : typeof text === 'string' && text.trim() ? fromGlassix(text) : fromHtml;
+  const body = isNote ? fromHtml || noteText(text) : !isMessage ? '' : [own, cards.text].filter((part, index, parts) => part.trim() && parts.indexOf(part) === index).join('\n\n');
   const files = filesOf(attachments);
 
   return compact({
@@ -319,8 +362,9 @@ function messageOf(transaction: unknown): Json {
     // Where a message is on its way to the customer. Notes and events have no such thing.
     status: isMessage ? label(status) : '',
     attachments: files,
-    // A message with neither text nor file is not an empty message: it holds something the connector cannot read, such as buttons, a list, a location or a sticker.
-    ...(isMessage && !body.trim() && files.length === 0 ? { unreadable: true } : {}),
+    buttons: cards.buttons,
+    // A message with neither text, file nor button is not an empty message: it holds something the connector cannot read, such as a location or a sticker.
+    ...(isMessage && !body.trim() && files.length === 0 && cards.buttons.length === 0 ? { unreadable: true } : {}),
   });
 }
 

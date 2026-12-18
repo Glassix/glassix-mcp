@@ -86,7 +86,7 @@ These tools change something in Glassix:
 
 | Tool | What it does |
 |---|---|
-| Send message (`send_message`) | Sends a message to the customer of a conversation, on the conversation's channel: a text, files given as links, or both. |
+| Send message (`send_message`) | Sends a message to the customer of a conversation, on the conversation's channel: a text, files given as links, or both. On WhatsApp and web chat, a text can carry up to 3 buttons. |
 | Add note (`add_note`) | Adds an internal note to a conversation. The customer never sees it. |
 | Create conversation (`create_conversation`) | Opens a conversation with one customer on WhatsApp, SMS or email. Nothing is sent to the customer unless the greeting is asked for. The department needs a number or address of its own on that channel; which one the conversation writes from cannot be chosen. |
 | Set conversation state (`set_conversation_state`) | Closes, reopens, snoozes or sets as pending. |
@@ -117,7 +117,8 @@ Every tool works through the documented [Glassix public API](https://docs.glassi
 - A numbered field that the department turned off is not written, because its agents would never see the value. It can still be cleared.
 - Setting your status with no department sets it in every department you are in, up to 20. Do Not Disturb stays as it was unless you say otherwise.
 - A file is sent as an https link, at most 5 in a message. Glassix downloads the file and attaches it. The server opens no link and reads no file from your computer: it passes the link to Glassix inside the request, and to no other place. A link must be on a public host name and need no sign-in; a link with a user name, a port, an address made of numbers or a name inside a network is refused. Glassix sends the message without a file that it could not download, that is too large, or whose kind the department does not allow, and reports no error, so the tool counts what was attached and says when a file is missing.
-- A file on your computer, buttons and message templates cannot be sent, and a conversation cannot be moved to another department or deleted.
+- A message can carry up to 3 buttons under its text: reply buttons, whose title becomes the customer's answer, and buttons that open an https link. A title has up to 20 characters and the text up to 1,024, as WhatsApp allows; two buttons with the same title, or buttons and files in one message, are refused. Buttons go only to a conversation on WhatsApp or web chat: on the other channels Glassix sends the text and drops the buttons without an error, so the tool refuses them there. On WhatsApp a link button arrives as a line of the text, and on some WhatsApp numbers the reply buttons arrive as numbered options. A button's link gets the same checks as a file's link. "Get conversation" shows a message's buttons as lines of text: a link without the part after a `?`.
+- A file on your computer and message templates cannot be sent, and a conversation cannot be moved to another department or deleted.
 
 ### Departments
 
