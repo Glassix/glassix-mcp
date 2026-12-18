@@ -21,7 +21,16 @@ export const CHANNELS_MAX_AGE_MS = 60_000;
 export const FIELDS_MAX_AGE_MS = 10 * 60_000;
 const SEARCH_PAGE_SIZE = 20;
 // Glassix takes a time frame of up to one month. Anything longer than its longest month is refused here, without a request.
-const MAX_LIST_DAYS = 31;
+// Glassix lists a time frame of up to one calendar month: from the 17th to the 17th, whatever the month's length. A day the next month does not have becomes its last day.
+export function monthAfter(date: Date): Date {
+  const next = new Date(date);
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  if (next.getUTCDate() !== date.getUTCDate()) {
+    next.setUTCDate(0);
+  }
+
+  return next;
+}
 const DEFAULT_INBOX_LIMIT = 30;
 const DEFAULT_MESSAGES = 100;
 const CLOCK_MARGIN_MS = 30_000;
@@ -36,7 +45,7 @@ const DATE_TIME = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,7})?)?(Z|
 const department = z.string().max(150).optional().describe('A department, by its name or id as who_am_i shows it. Left out, every department of the user is asked, which works for a user in up to 20 departments: a user in more must name one.');
 const oneDepartment = z.string().max(150).optional().describe('The department it is in, by name or id: the department that the answer it came from named. Left out, the connector uses the department it last saw it in, or looks in the user\'s departments when they are 20 or fewer.');
 const state = z.enum(['Open', 'Closed', 'Snoozed', 'Pending']);
-export const dateTime = z.string().max(40).refine((text) => DATE_TIME.test(text) && isRealDay(text.slice(0, 10)) && !Number.isNaN(utc(text).getTime()), 'Use a date such as 2026-12-01 or a date and time such as 2026-12-01T08:30:00Z.');
+export const dateTime = z.string().max(40).refine((text) => DATE_TIME.test(text) && isRealDay(text.slice(0, 10)) && !Number.isNaN(utc(text).getTime()), 'Use a date such as 2026-12-01, or a date and time such as 2026-12-01T08:30:00Z or 2026-12-01T10:30:00+02:00: with a T between the date and the time, and with the zone as Z or as an offset that has its colon.');
 
 // A day that the calendar does not have, such as 30 February, would otherwise be read as a day of the next month.
 function isRealDay(day: string): boolean {
@@ -131,6 +140,19 @@ function rowsOf(answers: { department: Place; value: unknown }[], shape: (item: 
 }
 
 // A list that a workspace's Glassix may not have yet: it then answers "not found" with no reason, which says nothing to the user.
+// An answer that is not what the endpoint gives, such as nothing at all or a list in place of a record, is said to be so.
+// Read as it came, it would look like a department with no conversations, or a conversation with nothing in it.
+async function expected<T>(read: Promise<T>, isRight: (value: T) => boolean): Promise<T> {
+  const value = await read;
+  if (!isRight(value)) {
+    throw new UserError(UNEXPECTED_ANSWER, 'unexpected');
+  }
+
+  return value;
+}
+const hasTickets = (value: unknown): boolean => Array.isArray(object(value).tickets);
+const isRecord = (value: unknown): boolean => typeof value === 'object' && value !== null && !Array.isArray(value);
+
 // A "not found" that comes with Glassix's own reason is passed on as it is.
 // The answer must hold the list: without it, an answer in another form would read as a department that has none.
 function listOrNotYet(read: Promise<unknown>, member: string, what: string, instead: string): Promise<unknown[]> {
@@ -165,7 +187,7 @@ export const READ_TOOLS: ReadTool[] = [
     description:
       'Find Glassix conversations by text, by a customer\'s phone number or email, or by owner, state, tags and opening date. Every filter given must match. Returns up to 20 conversations per department and page, without their messages: use get_conversation to read one. With no filter it returns the latest conversations. '
       + 'since and until are the time a conversation was opened: for conversations closed in a period, use list_conversations_by_date with the state Closed and compare the closed times. '
-      + 'matches is Glassix\'s own count and only an upper bound: it can be far higher than the conversations the pages hold, because it includes conversations that cannot be shown, it can change from page to page, and 10000 means 10000 or more. Do not give it to the user as the number of conversations: count the conversations the pages hold, or use my_inbox for what is waiting now. '
+      + 'matches is only an upper bound: it can be far higher than what the pages hold, it can change from page to page, and 10000 means 10000 or more. Do not give it to the user as the number of conversations: count the ones the pages hold, or use my_inbox for what is waiting now. '
       + 'A change made a moment ago may not show yet: get_conversation shows it at once.' + UNTRUSTED,
     input: {
       query: z.string().max(500).optional().describe('Free text, searched in the subject and fields, the customers\' names and identifiers, and the messages. Double quotes ask for the words together, but Glassix may still match them apart, and may miss a phrase that mixes Hebrew with digits or Latin letters: check the subject of each conversation found. Words are matched whole: a Hebrew word with a prefix letter, such as ההזמנה, is another word than הזמנה. A conversation\'s id as the text finds that conversation.'),
@@ -177,45 +199,51 @@ export const READ_TOOLS: ReadTool[] = [
       since: dateTime.optional().describe(`Conversations opened at or after this time. A date alone is the start of that day in UTC. ${IN_UTC}`),
       until: dateTime.optional().describe('Conversations opened at or before this time, read as since is. A date alone is the end of that day in UTC.'),
       sortOrder: z.enum(['Newest', 'Oldest', 'Relevance']).optional().describe('Newest (default) and Oldest go by the last activity. Relevance puts the best match first; across several departments that order is approximate.'),
-      page: z.number().int().min(1).max(500).optional().describe('Ask for the next page while hasMore is true, also after a page with few conversations or none.'),
+      page: z.number().int().min(1).max(500).optional().describe('Ask for the next page while hasMore is true, also after a page with few conversations. After an empty page, a note says what to do.'),
       department,
     },
     async run(glassix, { department: wanted, since, until, sortOrder = 'Newest', page = 1, phoneNumber, ownerIds, ...given }) {
-      const phone = phoneNumber?.trim() ? phoneOf(phoneNumber).replace(/\+/g, '') : undefined;
+      // 00 is how a country code is dialled from abroad, and no part of the number.
+      const phone = phoneNumber?.trim() ? phoneOf(phoneNumber).replace(/\+/g, '').replace(/^00(?=[1-9])/, '') : undefined;
       if (phone !== undefined && !/^[0-9]{3,20}$/.test(phone)) {
         throw new UserError('Give phoneNumber as digits, with the country code, such as 15555550123.');
       }
 
-      if (since && until && utc(since) > utc(until, true)) {
-        throw new UserError('since is later than until. Give a time frame that starts before it ends.');
+      if (since && until && utc(since) >= utc(until, true)) {
+        throw new UserError('since is not earlier than until. Give a time frame that starts before it ends.');
       }
 
       const departments = await glassix.departments(wanted);
       const owners = ownerIds ? [...new Set(await Promise.all(ownerIds.map((owner) => (GUID.test(owner) ? owner.toLowerCase() : glassix.myId()))))] : undefined;
       const filters = { ...given, ...(owners ? { ownerIds: owners } : {}), ...(phone ? { phoneNumber: phone } : {}) };
       const body = { ...filters, ...(since ? { since: utc(since).toISOString() } : {}), ...(until ? { until: utc(until, true).toISOString() } : {}), sortOrder, page };
-      const { answers, notes } = await glassix.each(departments, (from) => glassix.call(from, { method: 'POST', path: 'search/tickets', body }));
+      const { answers, notes } = await glassix.each(departments, (from) => expected(glassix.call(from, { method: 'POST', path: 'search/tickets', body }), hasTickets));
       const perDepartment = answers.map(({ department: from, value }) => conversationsIn(glassix, from, object(value).tickets));
       const direction = sortOrder === 'Oldest' ? 1 : -1;
       // Each department ranks its own matches, and the scores are not comparable, so by relevance the departments take turns.
       const found = sortOrder === 'Relevance'
         ? Array.from({ length: Math.max(0, ...perDepartment.map((each) => each.length)) }, (_, rank) => perDepartment.flatMap((each) => each[rank] ?? [])).flat()
         : perDepartment.flat().sort((first, second) => direction * (time(first.ticket.lastActivity) - time(second.ticket.lastActivity)));
-      const matches = answers.reduce((sum, { value }) => sum + (typeof object(value).totalCount === 'number' ? (object(value).totalCount as number) : 0), 0);
+      const counted = answers.reduce((sum, { value }) => sum + (typeof object(value).totalCount === 'number' ? (object(value).totalCount as number) : 0), 0);
 
       const { head, conversations } = shown(found, answers);
       const hasMore = answers.some(({ value }) => object(value).hasMore === true);
+      // On the last page the pages say how many there can be at most, whatever Glassix counted.
+      const matches = hasMore ? counted : Math.min(counted, (page - 1) * SEARCH_PAGE_SIZE * answers.length + found.length);
       // Glassix counts the matches before it loads them, so a page can hold fewer than 20, or none, and still not be the last. Its count can also hold conversations that no page will show.
       // The note names the pages, so that it can be followed: the server does not know what the page before held.
       const isShort = answers.some(({ value }) => object(value).hasMore === true && list(object(value).tickets).length < SEARCH_PAGE_SIZE);
       const allNotes = [
         ...notes,
         ...(hasMore && conversations.length === 0 ? [
-          `Page ${page} is empty although Glassix counted more matches: its count includes conversations that cannot be shown. ${page > 1 ? `If page ${page - 1} was empty too, stop here: more empty pages follow. Otherwise ask` : 'Ask'} for page ${page + 1} once.`,
-        ] : hasMore && isShort ? [
+          // Oldest first, the conversations that cannot be shown come before the real ones and can fill many pages. Newest first they come after them.
+          sortOrder === 'Oldest'
+            ? `Page ${page} is empty although Glassix counted more matches: its count includes conversations that cannot be shown, and with sortOrder Oldest they come first and can fill many pages. This does not mean that nothing matches. Do not go on page by page: ask the same search with sortOrder Newest, or add since.`
+            : `Page ${page} is empty although Glassix counted more matches: its count includes conversations that cannot be shown. ${page > 1 ? `If page ${page - 1} was empty too, stop here: more empty pages follow. Otherwise ask` : 'Ask'} for page ${page + 1} once.`,
+        ] : hasMore && isShort && matches > conversations.length ? [
           `Glassix counted ${matches} matches but could show only ${conversations.length} of this page's conversations, so matches is too high. Do not report it as the number of conversations: count the conversations the pages hold.`,
         ] : []),
-        ...(matches === 0 && phone?.startsWith('0') ? ['phoneNumber starts with 0, so it has no country code, and Glassix keeps numbers with the code. Give it with the code, such as 972 in place of the 0 for an Israeli number.'] : []),
+        ...(conversations.length === 0 && phone?.startsWith('0') ? ['phoneNumber starts with 0, so it has no country code, and Glassix keeps numbers with the code. Give it with the code, such as 972 in place of the 0 for an Israeli number.'] : []),
       ];
 
       return pageAnswer({ ...head, matches, page, hasMore }, conversations, allNotes);
@@ -234,7 +262,7 @@ export const READ_TOOLS: ReadTool[] = [
     },
     async run(glassix, { view = 'mine', limit = DEFAULT_INBOX_LIMIT, department: wanted }) {
       const departments = await glassix.departments(wanted);
-      const { answers, notes } = await glassix.each(departments, (from) => glassix.call(from, { method: 'GET', path: 'tickets/inbox', query: { view, count: String(limit) } }));
+      const { answers, notes } = await glassix.each(departments, (from) => expected(glassix.call(from, { method: 'GET', path: 'tickets/inbox', query: { view, count: String(limit) } }), hasTickets));
       const found = answers.flatMap(({ department: from, value }) => conversationsIn(glassix, from, object(value).tickets));
       if (view === 'mine') {
         found.sort((first, second) => time(second.ticket.lastActivity) - time(first.ticket.lastActivity));
@@ -251,7 +279,7 @@ export const READ_TOOLS: ReadTool[] = [
     name: 'get_conversation',
     title: 'Get conversation',
     description:
-      'Read one Glassix conversation with its messages, internal notes and events, oldest first. An event is a change such as a new owner, a tag or a state; it has a kind, and with it who made the change and what changed, where Glassix says so. An event names a changed field by the title list_fields gives it, and gives the time of a snooze as untilDepartmentTime: in the department\'s own time zone, day first, with no zone. messagesInConversation counts the events too. Glassix keeps the newest 600 of a very long conversation. A message\'s status says where it is on its way to the customer, such as Pending, Sent, Delivered, Read or Failed.' + UNTRUSTED,
+      'Read one Glassix conversation with its messages, internal notes and events, oldest first. An event is a change such as a new owner, a tag or a state; it has a kind, and with it who made the change and what changed, where Glassix says so: it does not say who changed a field, a tag or the summary. An event names a changed field by the title list_fields gives it, and gives the time of a snooze as untilDepartmentTime: in the department\'s own time zone, day first, with no zone. messagesInConversation counts the events too. Glassix keeps the newest 600 of a very long conversation. A message\'s status says where it is on its way to the customer, such as Pending, Sent, Delivered, Read or Failed. A message marked unreadable holds something other than text or a file, such as buttons, a list, a location or a sticker: it is not empty.' + UNTRUSTED,
     input: {
       conversationId: z.number().int().positive().describe('The conversation\'s id (its ticket id), as the other tools return it.'),
       lastMessages: z.number().int().min(1).max(600).optional().describe(`How many of the newest messages, notes and events to return. Events count too, unless messagesOnly is true. Default ${DEFAULT_MESSAGES}.`),
@@ -259,7 +287,7 @@ export const READ_TOOLS: ReadTool[] = [
       department: oneDepartment,
     },
     async run(glassix, { conversationId, lastMessages = DEFAULT_MESSAGES, messagesOnly = false, department: wanted }) {
-      const { department: from, value } = await glassix.find(`conversation ${conversationId}`, wanted, (place) => glassix.call(place, { method: 'GET', path: `tickets/get/${conversationId}`, maxAnswerBytes: MAX_CONVERSATION_BYTES }));
+      const { department: from, value } = await glassix.find(`conversation ${conversationId}`, wanted, (place) => expected(glassix.call(place, { method: 'GET', path: `tickets/get/${conversationId}`, maxAnswerBytes: MAX_CONVERSATION_BYTES }), (found) => object(found).id === conversationId));
       remember(glassix, object(value), from);
 
       return JSON.stringify(fullConversationOf(value, from.label, lastMessages, messagesOnly));
@@ -270,7 +298,7 @@ export const READ_TOOLS: ReadTool[] = [
     name: 'list_conversations_by_date',
     title: 'List conversations by date',
     description:
-      'List every Glassix conversation that was opened, closed or active in a time frame of up to one month, 100 per department and page, without their messages. It does not say which of the three put a conversation in the time frame: compare its opened and closed times. Glassix allows only a few of these requests a minute, so use search_conversations to find particular conversations and this tool to go over a period. It cannot filter by owner or tag: each conversation shows its ownerId and tags.' + UNTRUSTED,
+      'List every Glassix conversation that was opened, closed or active in a time frame of up to one month, 100 per department and page, without their messages. It does not say which of the three put a conversation in the time frame: compare its opened and closed times. Glassix allows only a few of these requests a minute, so use search_conversations to find particular conversations and this tool to go over a period. It cannot filter by owner or tag: each conversation shows its ownerId and tags. An until in the future is read as now.' + UNTRUSTED,
     input: {
       since: dateTime.optional().describe(`Start of the time frame. A date alone is the start of that day in UTC. ${IN_UTC} Needed unless page is given.`),
       until: dateTime.optional().describe('End of the time frame, read as since is, at most one month after it. A date alone is the end of that day in UTC. Default: now.'),
@@ -289,21 +317,26 @@ export const READ_TOOLS: ReadTool[] = [
         throw new UserError('Give since: the start of the time frame.');
       }
 
-      if (since && until && utc(since) > utc(until, true)) {
-        throw new UserError('since is later than until. Give a time frame that starts before it ends.');
+      if (since && until && utc(since) >= utc(until, true)) {
+        throw new UserError('since is not earlier than until. Give a time frame that starts before it ends.');
       }
 
       // Glassix refuses an end in the future, and this computer's clock may run ahead of its clock.
       const latest = new Date(Date.now() - CLOCK_MARGIN_MS);
       const end = until && utc(until, true) < latest ? utc(until, true) : latest;
-      if (!page && since && end.getTime() - utc(since).getTime() > MAX_LIST_DAYS * 86_400_000) {
-        throw new UserError('since and until are more than one month apart. Give a time frame of up to one month, and go over a longer period one month at a time.');
+      // What Glassix would refuse is refused here: a department gets only a few of these requests an hour.
+      if (!page && since && utc(since) >= end) {
+        throw new UserError('since is in the future, so no conversation can be in the time frame. Give a time frame that has started.');
+      }
+
+      if (!page && since && end > monthAfter(utc(since))) {
+        throw new UserError('since and until are more than one month apart. Give a time frame of up to one calendar month, such as from the 17th to the 17th of the next month, and go over a longer period one month at a time.');
       }
 
       const query: Record<string, string> = page
         ? { page }
         : { since: glassixDate(utc(since as string)), until: glassixDate(end), sortOrder: newestFirst ? 'desc' : 'asc', ...(states?.length ? { ticketState: states.join(',') } : {}) };
-      const { answers, notes } = await glassix.each(departments, (from) => glassix.call(from, { method: 'GET', path: 'tickets/list', query }));
+      const { answers, notes } = await glassix.each(departments, (from) => expected(glassix.call(from, { method: 'GET', path: 'tickets/list', query }), hasTickets));
       const direction = newestFirst ? -1 : 1;
       const found = answers.flatMap(({ department: from, value }) => conversationsIn(glassix, from, object(value).tickets));
       // Glassix cuts the pages by opening time, but inside a page its order is not that. So every answer is put in the order that was asked for.
@@ -323,7 +356,7 @@ export const READ_TOOLS: ReadTool[] = [
   define({
     name: 'get_contact',
     title: 'Get contact',
-    description: 'Read a Glassix contact: the customer behind one or more conversations, with their phone numbers, email addresses and other identifiers. The id is the contactId of a customer in a conversation. To list a contact\'s conversations, use search_conversations with one of the identifiers.' + UNTRUSTED,
+    description: 'Read a Glassix contact: the customer behind one or more conversations, with their phone numbers, email addresses and other identifiers. The id is the contactId of a customer in a conversation. To list a contact\'s conversations, use search_conversations with one of the identifiers. A customer who writes to two departments is a contact of its own in each, with another id: search by their phone number or email to find the other one.' + UNTRUSTED,
     input: {
       contactId: z.string().regex(GUID, 'Use an id such as 7a10856d-6d27-4a2a-a8e9-641d26566dab.').describe('The contactId of a customer, as the conversation tools return it.'),
       department: oneDepartment,
@@ -357,7 +390,7 @@ export const READ_TOOLS: ReadTool[] = [
       department,
     },
     async run(glassix, { search, department: wanted }) {
-      const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => glassix.listed(from, 'users/allusers', USERS_MAX_AGE_MS));
+      const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => expected(glassix.listed(from, 'users/allusers', USERS_MAX_AGE_MS), Array.isArray));
 
       const users = rowsOf(answers, userOf);
       // A part of an id is not searched: it would match by accident. A whole id is the way from a conversation's ownerId to the person.
@@ -373,7 +406,7 @@ export const READ_TOOLS: ReadTool[] = [
     description: 'List the tags a Glassix department uses on its conversations. needsTags names the tags a tag belongs under. agentsCannotAdd marks a tag that the department keeps for its bots and automations: add_tags does not add it.' + BY_OTHERS,
     input: { department },
     async run(glassix, { department: wanted }) {
-      const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => glassix.listed(from, 'tenants/gettags', TAGS_MAX_AGE_MS));
+      const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => expected(glassix.listed(from, 'tenants/gettags', TAGS_MAX_AGE_MS), Array.isArray));
 
       return answer(only(answers), 'tags', rowsOf(answers, tagOf), notes);
     },
@@ -382,13 +415,13 @@ export const READ_TOOLS: ReadTool[] = [
   define({
     name: 'list_canned_replies',
     title: 'List canned replies',
-    description: 'List the canned replies of a Glassix department: saved answers that agents insert into conversations. The list can be long: give search to return only the ones that hold a text.' + BY_OTHERS,
+    description: 'List the canned replies of a Glassix department: saved answers that agents insert into conversations. The list can be long: give search to return only the ones that hold a text. A {{name}} in a reply is a variable that Glassix fills in its own app and not here: put the real value in its place before sending the text. A reply with no text holds a picture or a file.' + BY_OTHERS,
     input: {
       search: z.string().max(100).optional().describe('Return only canned replies whose title, category or text holds this, in any letter case.'),
       department,
     },
     async run(glassix, { search, department: wanted }) {
-      const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => glassix.listed(from, 'cannedreplies/getall', CANNED_REPLIES_MAX_AGE_MS));
+      const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => expected(glassix.listed(from, 'cannedreplies/getall', CANNED_REPLIES_MAX_AGE_MS), Array.isArray));
       return answer(only(answers), 'cannedReplies', holding(rowsOf(answers, cannedReplyOf), search, ['title', 'category', 'text']), notes);
     },
   }),
@@ -440,7 +473,7 @@ export const READ_TOOLS: ReadTool[] = [
     description: 'Show the signed-in user\'s own Glassix status in a department, or in each of up to 20: Online, Offline or a break, and whether Do Not Disturb is on.',
     input: { department },
     async run(glassix, { department: wanted }) {
-      const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => glassix.call(from, { method: 'GET', path: 'users/getstatus' }));
+      const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => expected(glassix.call(from, { method: 'GET', path: 'users/getstatus' }), isRecord));
 
       return answer({}, 'statuses', answers.map(({ department: from, value }) => ({ department: from.label, ...statusOf(value) })), notes);
     },

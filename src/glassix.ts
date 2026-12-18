@@ -1,7 +1,9 @@
 // The Glassix public API as the signed-in user. Every request serves one department, as the API works, so a question about several departments is one request to each.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { UserError } from './config.js';
 import { plainText } from './format.js';
+import { UNEXPECTED_ANSWER } from './http.js';
 import type { Method, Send } from './http.js';
 import type { Department, Session } from './tokens.js';
 
@@ -35,10 +37,21 @@ const MAX_MESSAGES_A_MINUTE = 10;
 const MAX_MESSAGES_AN_HOUR = 100;
 const SUCCESS = [200, 201, 202, 204];
 // Answers that mean Glassix did not do what was asked.
-const REFUSED = ['bad_request', 'forbidden', 'not_found', 'rate_limited'];
+const REFUSED = ['bad_request', 'forbidden', 'not_found', 'rate_limited', 'unauthorized'];
+
+// The signal of the tool call that is running: it says when the client cancelled the call. A call that was cancelled sends nothing more,
+// so that a change the user stopped does not reach Glassix a moment later.
+export const cancelling = new AsyncLocalStorage<AbortSignal | undefined>();
+const stopIfCancelled = (): void => {
+  if (cancelling.getStore()?.aborted) {
+    throw new UserError('The call was cancelled, so this request was not sent to Glassix.', 'cancelled');
+  }
+};
 // A department by its id, alone or the way the connector prints it after a name that several departments share: "Sales (id)".
 const BY_ID = /^(?:(.*\S)\s*\()?\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*\)?$/i;
 const SAME_TEXT_MS = 60_000;
+// A name as it is compared: without letter case, and with the apostrophes and quote marks that keyboards and phones put in place of the plain ones.
+const folded = (name: string): string => name.toLowerCase().replace(/[\u2018\u2019\u02BC\u05F3\u0060\u00B4]/g, '\'').replace(/[\u201C\u201D\u05F4]/g, '"');
 
 export function labelled(departments: Department[]): Place[] {
   const timesUsed = new Map<string, number>();
@@ -58,6 +71,7 @@ export class Glassix {
   private signIn: string | null = null;
   // When this server sent each message to a person, for the last hour.
   private readonly messages: { at: number; key: string }[] = [];
+  private made: { at: number; key: string; is: string }[] = [];
 
   constructor(
     private readonly send: Send,
@@ -82,8 +96,8 @@ export class Glassix {
 
     // An id counts only when it is the whole text, or follows the department's own name. An id inside any other text is not taken as a department.
     const [, itsName, id] = BY_ID.exec(wanted.trim()) ?? [];
-    const name = plainText(itsName ?? wanted, 100).toLowerCase();
-    const matches = all.filter((department) => (id ? department.id.toLowerCase() === id.toLowerCase() && (!itsName || department.name.toLowerCase() === name) : department.name.toLowerCase() === name));
+    const name = folded(plainText(itsName ?? wanted, 100));
+    const matches = all.filter((department) => (id ? department.id.toLowerCase() === id.toLowerCase() && (!itsName || folded(department.name) === name) : folded(department.name) === name));
     if (matches.length === 0) {
       const shown = plainText(wanted, 100).replaceAll('"', '\'');
       const ofId = id && itsName ? all.find((department) => department.id.toLowerCase() === id.toLowerCase()) : undefined;
@@ -102,8 +116,9 @@ export class Glassix {
 
   // The single department something new is made in: the one that was named, or the user's only one.
   async one(wanted?: string): Promise<Place> {
-    if (!wanted?.trim() && (await this.all()).length > 1) {
-      throw new UserError('This user is in more than one department. Name the department to use, by its name or id: who_am_i lists them.', 'department_needed');
+    const count = (await this.all()).length;
+    if (!wanted?.trim() && count > 1) {
+      throw new UserError(`This user is in ${count} departments. Name the department to use, by its name or id: who_am_i lists them.`, 'department_needed');
     }
 
     return (await this.departments(wanted))[0] as Place;
@@ -116,11 +131,19 @@ export class Glassix {
 
     const fullPath = `${API}/${path}${query ? `?${new URLSearchParams(query)}` : ''}`;
     for (let attempt = 1; ; attempt++) {
+      stopIfCancelled();
       const bearer = await this.session.accessToken(department.id);
       const family = await this.session.family();
-      const { status, body: answer } = await this.send({ method, path: fullPath, body, bearer, family, timeoutMs: API_TIMEOUT_MS, maxAnswerBytes });
+      // Getting a token can take a while, and the call may have been cancelled meanwhile.
+      stopIfCancelled();
+      const { status, body: answer, isUnread } = await this.send({ method, path: fullPath, body, bearer, family, timeoutMs: API_TIMEOUT_MS, maxAnswerBytes });
       // Some endpoints answer a change with no content.
       if (SUCCESS.includes(status)) {
+        // A page that is not JSON did not come from the API, whatever its status says: nothing is known about the request.
+        if (isUnread) {
+          throw new UserError(UNEXPECTED_ANSWER, 'unexpected');
+        }
+
         return answer;
       }
 
@@ -149,6 +172,30 @@ export class Glassix {
 
       throw REFUSED.includes(error.code) ? new UserError(error.message.replace(/^([^.:]*)([.:])/, '$1, so nothing was changed$2'), error.code) : error;
     }
+  }
+
+  // Whether something that was not found in one department can be looked for in the user's others.
+  async canLookThrough(): Promise<boolean> {
+    return (await this.all()).length <= MAX_DEPARTMENTS_AT_ONCE;
+  }
+
+  // Marks something that a second call would make a second time, such as a note or a new conversation. The same thing asked for again within a minute is refused,
+  // with the words the caller gives: a call is repeated by mistake far more often than on purpose. The entry is returned so that its key can be given back when
+  // nothing was made, and so that what was made can be named in the refusal.
+  onlyOnce(what: string, refusal: (earlier: string) => string): { key: string; is: string } {
+    // Only a fingerprint is kept.
+    const key = createHash('sha256').update(what).digest('base64');
+    const now = this.now();
+    this.made = this.made.filter(({ at }) => at > now - SAME_TEXT_MS);
+    const earlier = this.made.find((entry) => entry.key === key);
+    if (earlier) {
+      throw new UserError(refusal(earlier.is), 'sent_twice');
+    }
+
+    const entry = { at: now, key, is: '' };
+    this.made.push(entry);
+
+    return entry;
   }
 
   // The signed-in user's user name: what "me" stands for.
@@ -251,7 +298,8 @@ export class Glassix {
       throw (unexpected ?? failures[0])?.error;
     }
 
-    return { answers, notes: failures.map(({ department, error }) => `${department.label} could not be read: ${(error as UserError).message}`) };
+    // The answer then holds the other departments only, whatever it says about there being more.
+    return { answers, notes: failures.map(({ department, error }) => `${department.label} could not be read, so this answer is not complete: ${(error as UserError).message}`) };
   }
 
   remember(what: string, department: Department): void {
@@ -314,7 +362,7 @@ export class Glassix {
 
     const others = all.filter((department) => department !== home);
     if (others.length > MAX_DEPARTMENTS_AT_ONCE) {
-      throw new UserError(`This user is in ${all.length} departments, too many to look through. Name the department, by its name or id: who_am_i lists them.`, 'department_needed');
+      throw new UserError(`This user is in ${all.length} departments, too many to look through for one ${what.split(' ')[0]}. Name the department it is in, by its name or id: the answer it came from names it, and who_am_i lists the departments. When it is not known, ask the user.`, 'department_needed');
     }
 
     const settled = await Promise.allSettled(others.map(read));
@@ -329,6 +377,7 @@ export class Glassix {
 }
 
 const REASON_KEYS = ['title', 'message', 'error', 'detail', 'details', 'description'];
+const MAX_RAW_REASON_LENGTH = 80;
 
 // A channel's provider often gives its reason as a record. The words a person can read are taken from it; anything else is given as it came.
 function providerReason(text: string): string {
@@ -350,10 +399,12 @@ function providerReason(text: string): string {
   try {
     read(JSON.parse(text.slice(0, 10_000)), 0);
   } catch {
-    return text;
+    // Plain words. Only their start is given: a provider's own text can hold account numbers and the like.
+    return text.slice(0, MAX_RAW_REASON_LENGTH);
   }
 
-  return found.length > 0 ? [...new Set(found)].slice(0, 4).join(': ') : text;
+  // A record with none of the known words is not given: it is not written for a reader.
+  return [...new Set(found)].slice(0, 4).join(': ');
 }
 
 // Turns a refusal of the public API into a message the user can act on. The API has several shapes for the reason, depending on the endpoint.
@@ -363,7 +414,9 @@ export function apiError(status: number, body: unknown): UserError {
   const invalid = typeof errors === 'object' && errors !== null ? [...new Set(Object.values(errors).flat().filter((reason) => typeof reason === 'string'))].join(' ') : '';
   const reason = [invalid, message, errorMessage, otherMessage, title].find((text): text is string => typeof text === 'string' && text.trim().length > 0);
   // When a message could not be sent, the channel's own reason comes beside Glassix's.
-  const provider = typeof serviceProviderError === 'string' && serviceProviderError.trim() ? ` (${plainText(providerReason(serviceProviderError), MAX_DETAIL_LENGTH)})` : '';
+  // The provider's words are another party's text. They are quoted and named, so that they cannot be read as the connector's own.
+  const said = typeof serviceProviderError === 'string' ? plainText(providerReason(serviceProviderError), MAX_DETAIL_LENGTH).replaceAll('"', '\'') : '';
+  const provider = said ? ` (the channel's provider said: "${said}")` : '';
   const detail = reason ? ` Glassix said: ${plainText(reason, MAX_DETAIL_LENGTH)}${provider}` : '';
 
   switch (status) {

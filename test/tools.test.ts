@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { UserError } from '../src/config.js';
 import type { Glassix } from '../src/glassix.js';
 import type { HttpRequest } from '../src/http.js';
-import { glassixDate, pageOf, READ_TOOLS } from '../src/tools.js';
+import { glassixDate, monthAfter, pageOf, READ_TOOLS } from '../src/tools.js';
 import { DANA_ID, fake, SALES, SUPPORT } from './fake.js';
 
 const CONTACT = '7a10856d-6d27-4a2a-a8e9-641d26566dab';
@@ -90,6 +90,8 @@ test('an empty page that is not the last says so', async () => {
   assert.deepEqual([result.matches, result.hasMore, result.conversations], [39, true, []]);
   assert.deepEqual(result.notes, ['Page 1 is empty although Glassix counted more matches: its count includes conversations that cannot be shown. Ask for page 2 once.']);
   // The note names the pages, so that it says when to stop whatever the page before held.
+  // Oldest first, the conversations that cannot be shown come first, so the note does not say to stop.
+  assert.match((await run(glassix, 'search_conversations', { states: ['Open'], sortOrder: 'Oldest', page: 2 })).notes[0], /with sortOrder Oldest they come first and can fill many pages\. This does not mean that nothing matches\. Do not go on page by page: ask the same search with sortOrder Newest, or add since\.$/);
   assert.deepEqual((await run(glassix, 'search_conversations', { states: ['Open'], page: 3 })).notes, ['Page 3 is empty although Glassix counted more matches: its count includes conversations that cannot be shown. If page 2 was empty too, stop here: more empty pages follow. Otherwise ask for page 4 once.']);
 });
 
@@ -134,8 +136,19 @@ test('a phone number in its local form says why it found nothing, and a time fra
   await run(glassix, 'search_conversations', { phoneNumber: '+44 (0)7700 900123' });
   assert.equal((state.requests[1]!.body as any).phoneNumber, '447700900123');
 
+  const sentBefore = state.requests.length;
   await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2026-11-01', until: '2026-12-18' }), /more than one month apart/);
   await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2020-01-01' }), /more than one month apart/);
+  // A calendar month is the limit, as Glassix counts it: 31 days are too many when the month has 30.
+  await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2026-11-17T00:00:00Z', until: '2026-12-18T00:00:00Z' }), /more than one month apart/);
+  await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2026-11-17T00:00:00Z', until: '2026-12-17T00:00:01Z' }), /more than one month apart/);
+  // What Glassix would refuse is refused before it is sent: a frame with no length, and one that has not started.
+  await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2026-12-10T10:00:00Z', until: '2026-12-10T10:00:00Z' }), /since is not earlier than until/);
+  await assert.rejects(run(glassix, 'search_conversations', { since: '2026-12-10T10:00:00Z', until: '2026-12-10T10:00:00Z' }), /since is not earlier than until/);
+  await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2999-01-01', until: '2999-01-05' }), /since is in the future/);
+  assert.equal(state.requests.length, sentBefore);
+  assert.deepEqual([monthAfter(new Date('2026-11-17T00:00:00Z')), monthAfter(new Date('2026-01-31T12:00:00Z')), monthAfter(new Date('2028-01-30T00:00:00Z')), monthAfter(new Date('2026-12-05T00:00:00Z'))].map((date) => date.toISOString()),
+    ['2026-12-17T00:00:00.000Z', '2026-02-28T12:00:00.000Z', '2028-02-29T00:00:00.000Z', '2027-01-05T00:00:00.000Z']);
   assert.equal(state.requests.length, 2);
 });
 
@@ -177,7 +190,7 @@ test('a department that cannot be read is named in a note beside the others', as
   const result = await run(glassix, 'my_inbox');
 
   assert.deepEqual(result.conversations.map((each: any) => each.id), [3]);
-  assert.deepEqual(result.notes, ['Sales could not be read: The limit of requests to Glassix was reached. Wait a minute and try again.']);
+  assert.deepEqual(result.notes, ['Sales could not be read, so this answer is not complete: The limit of requests to Glassix was reached. Wait a minute and try again.']);
 });
 
 test('a conversation is read from the department it was listed in, with no search', async () => {
@@ -425,7 +438,7 @@ test('a workspace whose Glassix has no such list yet says so, and what to do ins
   await assert.rejects(run(glassix, 'list_channels', { department: 'Sales' }), (error: UserError) => error.code === 'not_available' && error.message === 'This Glassix workspace cannot list its channels yet. Ask the user for the number or address to send from.');
   await assert.rejects(run(glassix, 'list_fields', { department: 'Sales' }), (error: UserError) => error.code === 'not_available' && /what each numbered field holds/.test(error.message));
   // The department that answered is still listed, and the other one is named in a note.
-  assert.deepEqual(await run(glassix, 'list_fields'), { department: 'Support', notes: ['Sales could not be read: This Glassix workspace cannot list the names of its fields yet. Ask the user what each numbered field holds.'], fields: [] });
+  assert.deepEqual(await run(glassix, 'list_fields'), { department: 'Support', notes: ['Sales could not be read, so this answer is not complete: This Glassix workspace cannot list the names of its fields yet. Ask the user what each numbered field holds.'], fields: [] });
 
   // Another failure is passed on as it is, and so is a "not found" that Glassix gave a reason for.
   const refused = fake([SALES], () => ({ status: 429, body: null }));
@@ -511,11 +524,11 @@ test('a phone number is searched as digits, and a time frame that ends before it
   assert.equal((state.requests[0]!.body as any).phoneNumber, '15555550123');
 
   await assert.rejects(run(glassix, 'search_conversations', { phoneNumber: 'abc' }), /as digits/);
-  await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2026-12-10', until: '2026-12-01' }), /since is later than until/);
+  await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2026-12-10', until: '2026-12-01' }), /since is not earlier than until/);
   // An empty phone number is no filter.
   await run(glassix, 'search_conversations', { phoneNumber: ' ' });
   assert.equal('phoneNumber' in (state.requests.pop()!.body as object), false);
-  await assert.rejects(run(glassix, 'search_conversations', { since: '2026-12-20', until: '2026-12-01' }), /since is later than until/);
+  await assert.rejects(run(glassix, 'search_conversations', { since: '2026-12-20', until: '2026-12-01' }), /since is not earlier than until/);
   // One day is a time frame: it starts at the day's start and ends at its end.
   await run(glassix, 'search_conversations', { since: '2026-12-01', until: '2026-12-01' });
   assert.equal(state.requests.length, 2);
@@ -525,4 +538,33 @@ test('a conversation asked for in a department it is not in says where it was lo
   const { glassix } = fake([SALES, SUPPORT], () => ({ status: 404, body: { message: 'No ticket was found with the ticketId: 9' } }));
 
   await assert.rejects(run(glassix, 'get_conversation', { conversationId: 9, department: 'Support' }), (error: UserError) => error.message === 'No conversation 9 was found in the department Support. It may be in another department.');
+});
+
+test('an answer in another form than the endpoint gives is said to be so, and not shown as empty', async () => {
+  for (const body of [null, [], 'page', {}]) {
+    const { glassix } = fake([SALES], () => ({ status: 200, body }));
+
+    for (const [name, args] of [['search_conversations', { query: 'x' }], ['my_inbox', {}], ['list_conversations_by_date', { since: '2026-12-01', until: '2026-12-02' }], ['get_conversation', { conversationId: 7 }]] as const) {
+      await assert.rejects(run(glassix, name, args), /does not understand/, `${name} ${JSON.stringify(body)}`);
+    }
+
+    if (!Array.isArray(body)) {
+      await assert.rejects(run(glassix, 'list_users'), /does not understand/);
+      await assert.rejects(run(glassix, 'list_tags'), /does not understand/);
+    }
+  }
+});
+
+test('on the last page the count is no more than the pages can hold, and 00 before a country code is dropped', async () => {
+  const { glassix, state } = fake([SALES], () => ({ status: 200, body: { tickets: [{ id: 1, state: 'Open' }], totalCount: 650, hasMore: false } }));
+
+  const first = await run(glassix, 'search_conversations', { states: ['Open'] });
+  assert.deepEqual([first.matches, first.hasMore, first.notes], [1, false, undefined]);
+  assert.equal((await run(glassix, 'search_conversations', { states: ['Open'], page: 3 })).matches, 41);
+  await run(glassix, 'search_conversations', { phoneNumber: '0044 7700 900123' });
+  assert.equal((state.requests.at(-1)!.body as any).phoneNumber, '447700900123');
+
+  // A short page whose count is not above what it holds is not called too high.
+  const short = fake([SALES], () => ({ status: 200, body: { tickets: [{ id: 1, state: 'Open' }], totalCount: 1, hasMore: true } })).glassix;
+  assert.equal((await run(short, 'search_conversations', { states: ['Open'] })).notes, undefined);
 });

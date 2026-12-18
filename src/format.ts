@@ -8,7 +8,8 @@ const MAX_ANSWER_BYTES = 60_000;
 const MAX_LABEL_LENGTH = 200;
 // As long as Glassix lets a summary be.
 const MAX_SUMMARY_LENGTH = 2_000;
-const MAX_FIELD_LENGTH = 1_000;
+// A field is read back whole: the tools that write one take up to this many characters.
+const MAX_FIELD_LENGTH = 4_000;
 const MAX_CHANGES = 20;
 const MAX_CHANGE_LENGTH = 500;
 const MAX_MESSAGE_LENGTH = 4_000;
@@ -21,12 +22,25 @@ const MAX_HTML_LENGTH = 1_000_000;
 const MAX_INNER_ITEMS = 50;
 // Characters a reader does not see: control and format characters, everything Unicode marks as ignorable (fillers, selectors, tag characters), and halves of a broken character.
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Cs}]/gu;
-// Of those, a message keeps its line breaks, the two joiners that some scripts and emoji need, and the two selectors that say whether a sign is drawn as an emoji.
-const KEPT = new Set(['\n', '\u{200C}', '\u{200D}', '\u{FE0E}', '\u{FE0F}']);
+// Of those, a text keeps the two joiners that some scripts and emoji need, the two selectors that say whether a sign is drawn as an emoji,
+// and the two marks that set the direction of mixed text. The tools that write take the same ones, so what was written is what is read. A message keeps its line breaks too.
+const MARKS = ['\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{FE0E}', '\u{FE0F}'];
+const KEPT = new Set(['\n', ...MARKS]);
+const KEPT_IN_A_LINE = new Set(MARKS);
+
+// A mark belongs inside a word, once. Emails pad their opening lines with joiners and spaces, which would use up the room of the text.
+const withoutPadding = (text: string): string => text
+  .replace(/[\u{200C}\u{200D}\u{200E}\u{200F}]{2,}/gu, (run) => run.charAt(0))
+  .replace(/(?<![^\s])[\u{200C}\u{200D}]|[\u{200C}\u{200D}](?![^\s])/gu, '');
+
+// Glassix keeps the text of a field and of a message as html: it writes these three in place of the characters. A text is read back as it was written.
+const fromGlassix = (text: string): string => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, '\u{A0}');
 
 // One plain, short line: for names, subjects and other labels.
 export function plainText(text: string, maxLength: number): string {
-  return text.slice(0, MAX_RAW_LENGTH).replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Cs}]/gu, '').replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').trim().slice(0, maxLength);
+  const seen = text.slice(0, MAX_RAW_LENGTH).replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Cs}]/gu, (character) => (KEPT_IN_A_LINE.has(character) ? character : ''));
+
+  return withoutPadding(seen).replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').trim().slice(0, maxLength);
 }
 
 // Text that keeps its line breaks: for messages.
@@ -36,9 +50,7 @@ export function cleanText(text: string, maxLength: number): string {
     .replace(/\r\n?|[\p{Zl}\p{Zp}]/gu, '\n')
     .replace(/\t/g, ' ')
     .replace(UNSEEN, (character) => (KEPT.has(character) ? character : ''))
-    // A joiner belongs inside a word. Emails pad their opening lines with joiners and spaces, which would use up the room of the message.
-    .replace(/[\u{200C}\u{200D}]{2,}/gu, (run) => run.charAt(0))
-    .replace(/(?<![^\s])[\u{200C}\u{200D}]|[\u{200C}\u{200D}](?![^\s])/gu, '')
+    .replace(/[^\n]+/g, withoutPadding)
     .replace(/ {2,}/g, ' ')
     .split('\n')
     .map((line) => line.trimEnd())
@@ -190,7 +202,7 @@ export function conversationOf(ticket: unknown, department: string): Json {
     id: typeof source.id === 'number' ? source.id : undefined,
     department,
     state: label(source.state),
-    subject: label(source.field1),
+    subject: typeof source.field1 === 'string' ? label(fromGlassix(source.field1)) : '',
     owner: ownerOf(source.owner),
     ownerId: ownerIdOf(source.owner),
     customers: participants.filter((participant) => object(participant).type !== 'User').map(participantOf).filter(hasContent),
@@ -199,7 +211,8 @@ export function conversationOf(ticket: unknown, department: string): Json {
     opened: date(source.open),
     lastActivity: date(source.lastActivity),
     closed: date(source.close),
-    summary: longLabel(object(source.ticketSummary).value, MAX_SUMMARY_LENGTH),
+    // A summary can hold several lines.
+    summary: typeof object(source.ticketSummary).value === 'string' ? cleanText(object(source.ticketSummary).value as string, MAX_SUMMARY_LENGTH) : '',
   });
 }
 
@@ -248,7 +261,7 @@ function eventOf(text: unknown): Json {
   }
 
   const value = (item: unknown, maxLength = MAX_FIELD_LENGTH): string =>
-    typeof item === 'string' ? cleanText(item, maxLength) : typeof item === 'number' || typeof item === 'boolean' ? String(item) : Array.isArray(item) ? labels(item).join(', ') : '';
+    typeof item === 'string' ? cleanText(fromGlassix(item), maxLength) : typeof item === 'number' || typeof item === 'boolean' ? String(item) : Array.isArray(item) ? labels(item).join(', ') : '';
   if (Array.isArray(record)) {
     // One change of the fields can name every field with its old and new text, so each is kept short.
     return {
@@ -282,7 +295,12 @@ function messageOf(transaction: unknown): Json {
   const isMessage = isToCustomer(type);
   const fromHtml = typeof html === 'string' && html.trim() ? htmlToText(html) : '';
   // Glassix keeps a note whole in its html only.
-  const body = isNote ? fromHtml || noteText(text) : !isMessage ? '' : typeof text === 'string' && text.trim() ? text : fromHtml;
+  const body = isNote ? fromHtml || noteText(text) : !isMessage ? '' : typeof text === 'string' && text.trim() ? fromGlassix(text) : fromHtml;
+  const files = some(attachments).map((attachment) => {
+    const { originalFileName, fileIdentifier, type: kind } = object(attachment);
+
+    return [label(originalFileName) || label(fileIdentifier), label(kind)].filter(Boolean).join(', ');
+  }).filter(Boolean);
 
   return compact({
     at: date(dateTime),
@@ -298,24 +316,36 @@ function messageOf(transaction: unknown): Json {
     // Where a message is on its way to the customer. Notes and events have no such thing.
     status: isMessage ? label(status) : '',
     // The file's name and kind only. Its address is a link that opens the file for anyone who holds it, so it stays out.
-    attachments: some(attachments).map((attachment) => {
-      const { originalFileName, fileIdentifier, type: kind } = object(attachment);
-
-      return [label(originalFileName) || label(fileIdentifier), label(kind)].filter(Boolean).join(', ');
-    }).filter(Boolean),
+    attachments: files,
+    // A message with neither text nor file is not an empty message: it holds something the connector cannot read, such as buttons, a list, a location or a sticker.
+    ...(isMessage && !body.trim() && files.length === 0 ? { unreadable: true } : {}),
   });
+}
+
+// Glassix lists what happened in the order it stored it, which for two changes of the same moment is not always the order of their times.
+// One without a readable time stays behind the one it followed.
+function inOrder(transactions: unknown[]): unknown[] {
+  let last = 0;
+  const timed = transactions.map((transaction) => {
+    const at = Date.parse(String(object(transaction).dateTime ?? ''));
+    last = Number.isNaN(at) ? last : at;
+
+    return { transaction, at: last };
+  });
+
+  return timed.sort((one, other) => one.at - other.at).map(({ transaction }) => transaction);
 }
 
 // One conversation with its messages, oldest first. When they do not all fit, the newest are kept.
 export function fullConversationOf(ticket: unknown, department: string, maxMessages: number, isMessagesOnly = false): Json {
   const source = object(ticket);
-  const all = list(source.transactions);
+  const all = inOrder(list(source.transactions));
   const transactions = isMessagesOnly ? all.filter((transaction) => object(transaction).type === 'Note' || isToCustomer(object(transaction).type)) : all;
   const head = compact({
     ...conversationOf(source, department),
     agents: some(source.participants).filter((participant) => isPresent(participant) && object(participant).type === 'User').map(participantOf).filter(hasContent),
     // A field can hold several lines, and is read back as it was written.
-    fields: compact(Object.fromEntries([2, 3, 4, 5, 6, 7, 8, 9, 10].map((number) => [`field${number}`, typeof source[`field${number}`] === 'string' ? cleanText(source[`field${number}`] as string, MAX_FIELD_LENGTH) : '']))),
+    fields: compact(Object.fromEntries([2, 3, 4, 5, 6, 7, 8, 9, 10].map((number) => [`field${number}`, typeof source[`field${number}`] === 'string' ? cleanText(fromGlassix(source[`field${number}`] as string), MAX_FIELD_LENGTH) : '']))),
     uniqueArgument: label(source.uniqueArgument),
   });
   const shown = fit(transactions.slice(-maxMessages).map(messageOf), 'newest', MAX_ANSWER_BYTES - size(head)).kept;
@@ -452,18 +482,31 @@ export function pageAnswer(result: Json, conversations: Json[], notes: string[] 
   const withoutSummary = 'The summaries were left out so that the whole page fits. get_conversation gives a conversation\'s summary.';
   const slim = conversations.map(({ summary: _summary, ...rest }) => rest);
   const short = conversations.map(({ id, department, opened }) => compact({ id, department, opened }));
-  for (let kept = slim.length; kept >= 0; kept--) {
-    const byIdOnly = slim.length - kept;
-    const text = whole([...slim.slice(0, kept), ...short.slice(kept)], [
-      withoutSummary,
-      ...(byIdOnly > 0 ? [`The last ${byIdOnly} conversations of this page are given by id and opening time only, so that none is lost. Read one with get_conversation.`] : []),
-    ]);
-    if (fits(text) || kept === 0) {
-      return text;
+  const mixed = (kept: number): string => whole([...slim.slice(0, kept), ...short.slice(kept)], [
+    withoutSummary,
+    ...(kept < slim.length ? [`The last ${slim.length - kept} conversations of this page are given by id and opening time only, so that none is lost. Read one with get_conversation.`] : []),
+  ]);
+  // The pages of many departments at once can be too long even so. Then the first ones that fit are given, and the note says how to reach the rest.
+  const first = (kept: number): string => whole(short.slice(0, kept), [
+    `Only the first ${kept} of ${short.length} conversations fit in one answer, and they are given by id and opening time only. Ask for one department at a time to see them all.`,
+  ]);
+  // The most rows for which the text fits: the more rows are kept, the longer the text.
+  const most = (text: (kept: number) => string, highest: number): number => {
+    let low = 0;
+    let high = highest;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (fits(text(middle))) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
     }
-  }
 
-  return full;
+    return low;
+  };
+
+  return fits(mixed(0)) ? mixed(most(mixed, slim.length)) : first(most(first, short.length - 1));
 }
 
 // The text of a tool's answer: the list that fits, and a note when part of it was left out.

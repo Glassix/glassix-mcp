@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answer, cannedReplyOf, cleanText, contactOf, conversationOf, fit, fullConversationOf, htmlToText, plainText, statusOf, tagOf, userOf } from '../src/format.js';
+import { answer, cannedReplyOf, cleanText, contactOf, conversationOf, fit, fullConversationOf, htmlToText, pageAnswer, plainText, statusOf, tagOf, userOf } from '../src/format.js';
 
 type Shown = { messages: Record<string, unknown>[]; note?: string; summary?: string; fields?: Record<string, string>; opened?: string };
 
@@ -160,12 +160,43 @@ test('an answer says when part of a list was left out', () => {
 });
 
 test('characters that nobody sees are removed from messages and labels', () => {
-  const unseen = 'pay\u{200B}ment\u{00AD} to\u{FEFF} me\u{E0100}\u{FE01} now\u{2060}\u{061C}\u{200E}';
+  const unseen = 'pay\u{200B}ment\u{00AD} to\u{FEFF} me\u{E0100}\u{FE01} now\u{2060}\u{061C}\u{202E}\u{2066}';
 
   assert.equal(cleanText(unseen, 1000), 'payment to me now');
   assert.equal(plainText(unseen, 1000), 'payment to me now');
   // The emoji form of a character, and a family of people joined into one emoji, stay as written in a message.
   assert.equal(cleanText('\u{2764}\u{FE0F} \u{1F468}\u{200D}\u{1F469}', 1000), '\u{2764}\u{FE0F} \u{1F468}\u{200D}\u{1F469}');
+  // So do they in a subject or a name, with the joiner inside a Persian word and the two marks that set the direction of mixed text: the tools that write take all of them.
+  const written = '\u{2764}\u{FE0F} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645} abc \u{200F}\u{05E9}\u{05DC}\u{05D5}\u{05DD}\u{200E} 123';
+  assert.equal(plainText(written, 1000), written);
+  assert.equal(cleanText(written, 1000), written);
+  assert.equal(conversationOf({ id: 1, field1: written }, 'Sales').subject, written);
+  // A run of them, or a joiner that joins nothing, is padding.
+  assert.equal(plainText('a\u{200D}\u{200D}\u{200D}b \u{200C} c\u{200E}\u{200E}\u{200E}d', 1000), 'a\u{200D}b c\u{200E}d');
+});
+
+test('a summary keeps its lines, a long field is read whole, and what Glassix wrote as html is read as it was written', () => {
+  const shown = fullConversationOf({
+    id: 1,
+    field1: 'a &lt; b &gt; c & d',
+    field2: 'x&nbsp;y &lt;tag&gt;',
+    field4: 'f'.repeat(4000),
+    ticketSummary: { value: 'First line\r\n- second\n\n\n\n- third' },
+    transactions: [
+      { dateTime: '2026-12-03T10:00:00Z', type: 'Message', text: '1 &lt; 2 &amp; 3 &gt; 2' },
+      { dateTime: '2026-12-03T10:01:00Z', type: 'Message', text: '', status: 'Read', fromParticipant: { type: 'Client', name: 'Dana' } },
+      { dateTime: '2026-12-03T10:02:00Z', type: 'Message', text: '', attachments: [{ originalFileName: 'photo.jpg', type: 'Image' }] },
+      { dateTime: '2026-12-03T10:03:00Z', type: 'TicketOpened' },
+    ],
+  }, 'Sales', 10) as Shown & { subject?: string; messages: { unreadable?: boolean }[] };
+
+  assert.equal(shown.subject, 'a < b > c & d');
+  assert.equal(shown.fields?.field2, 'x\u{A0}y <tag>');
+  assert.equal(shown.fields?.field4, 'f'.repeat(4000));
+  assert.equal(shown.summary, 'First line\n- second\n\n- third');
+  assert.equal(shown.messages[0]!.text, '1 < 2 &amp; 3 > 2');
+  // A message with no text and no file holds something the connector cannot read, and says so. An event or a message with a file does not.
+  assert.deepEqual(shown.messages.map((message) => message.unreadable ?? false), [false, true, false, false]);
 });
 
 test('html keeps nothing of what is inside a tag or a comment', () => {
@@ -285,7 +316,7 @@ test('the messages can be read without the events between them', () => {
 });
 
 test('a time is shown to the second, and a summary or field that is cut says so', () => {
-  const shown = fullConversationOf({ id: 1, open: '2026-12-17T17:08:23.1230625Z', ticketSummary: { value: 's'.repeat(2000) }, field2: 'short', field4: 'f'.repeat(1500), transactions: [] }, 'Support', 10) as Shown;
+  const shown = fullConversationOf({ id: 1, open: '2026-12-17T17:08:23.1230625Z', ticketSummary: { value: 's'.repeat(2000) }, field2: 'short', field4: 'f'.repeat(4500), transactions: [] }, 'Support', 10) as Shown;
 
   assert.equal(shown.opened, '2026-12-17T17:08:23Z');
   assert.equal(shown.summary?.length, 2000);
@@ -293,7 +324,7 @@ test('a time is shown to the second, and a summary or field that is cut says so'
   assert.equal(shown.fields?.field2, 'short');
   // A field of several lines is read back with its lines.
   assert.equal((fullConversationOf({ id: 1, field4: 'One\r\nTwo\u202E', transactions: [] }, 'Support', 10) as Shown).fields?.field4, 'One\nTwo');
-  assert.equal(shown.fields?.field4, `${'f'.repeat(1000)}… [500 more characters cut]`);
+  assert.equal(shown.fields?.field4, `${'f'.repeat(4000)}… [500 more characters cut]`);
 });
 
 test('a note with no html is shown when it is plain words, and left out when it is a record that cannot be read', () => {
@@ -321,4 +352,27 @@ test('what Unicode marks as ignorable, and halves of a broken character, do not 
   assert.equal(cleanText(`Hi${hidden}there`, 100), 'Hithere');
   // The selector that draws a sign as an emoji stays in a message.
   assert.equal(cleanText(`I ${String.fromCodePoint(0x2764, 0xfe0f)} it`, 100), `I ${String.fromCodePoint(0x2764, 0xfe0f)} it`);
+});
+
+test('what happened in a conversation is listed by its time, and what has no time stays where it was', () => {
+  const conversation = fullConversationOf({ id: 7, transactions: [
+    { dateTime: '2026-03-01T15:38:39Z', type: 'Message', text: 'first' },
+    { dateTime: '2026-03-01T15:38:41Z', type: 'Message', text: 'third' },
+    { type: 'Message', text: 'after third, no time' },
+    { dateTime: '2026-03-01T15:38:40Z', type: 'Message', text: 'second' },
+    { dateTime: '2026-03-01T15:38:41Z', type: 'Message', text: 'same moment as third' },
+  ] }, 'Sales', 100);
+
+  assert.deepEqual((conversation.messages as { text: string }[]).map((message) => message.text), ['first', 'second', 'third', 'after third, no time', 'same moment as third']);
+});
+
+test('pages of many departments that are too long even by id are cut, and the note says how to see the rest', () => {
+  const rows = Array.from({ length: 2000 }, (_, index) => ({ id: index + 1, department: `Department ${index % 20} (${'1'.repeat(8)}-1111-4111-8111-111111111111)`, opened: '2026-12-01T10:00:00Z', subject: 'Order' }));
+  const text = pageAnswer({ hasMore: true }, rows);
+  const parsed = JSON.parse(text) as { conversations: { id: number }[]; notes: string[] };
+
+  assert.ok(Buffer.byteLength(text) <= 60_000);
+  assert.ok(parsed.conversations.length > 300 && parsed.conversations.length < 2000);
+  assert.deepEqual(parsed.conversations.map((row) => row.id), rows.slice(0, parsed.conversations.length).map((row) => row.id));
+  assert.deepEqual(parsed.notes, [`Only the first ${parsed.conversations.length} of 2000 conversations fit in one answer, and they are given by id and opening time only. Ask for one department at a time to see them all.`]);
 });
