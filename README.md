@@ -304,6 +304,8 @@ npx @anthropic-ai/mcpb@2.1.2 info build/glassix-mcp-0.7.0.mcpb
 3. An owner of the package approves the staged version on npmjs.com, with two-factor authentication. Then it is live.
 4. Publish a GitHub release for the tag. The **Claude Desktop extension** workflow checks the extension on Windows and macOS and attaches it, with its SHA-256, to the release.
 
+[docs/RELEASING.md](docs/RELEASING.md) has each step in detail, the settings on npm and GitHub that the release depends on, and what to do when something goes wrong.
+
 ## Licence
 
 Copyright 2026 Glassix. Licensed under the [Apache License, Version 2.0](LICENSE).
