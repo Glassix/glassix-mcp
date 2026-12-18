@@ -27,7 +27,8 @@
       "env": {
         "GLASSIX_WORKSPACE": "${user_config.workspace}",
         "GLASSIX_BASE_DOMAIN": "${user_config.base_domain}",
-        "GLASSIX_EXPORT_FOLDER": "${user_config.export_folder}"
+        "GLASSIX_EXPORT_FOLDER": "${user_config.export_folder}",
+        "GLASSIX_FILES_FOLDER": "${user_config.files_folder}"
       }
     }
   },
@@ -49,6 +50,13 @@
       "type": "directory",
       "title": "Folder for exported conversations",
       "description": "Optional. A folder where Glassix conversations you export are saved as PDF or HTML files. Leave it empty to keep exporting off. Give it a folder of its own.",
+      "required": false,
+      "default": ""
+    },
+    "files_folder": {
+      "type": "directory",
+      "title": "Folder of files you can send",
+      "description": "Optional. The one folder whose files Glassix may send to customers. Leave it empty to keep sending files from this computer off. Not the export folder.",
       "required": false,
       "default": ""
     }

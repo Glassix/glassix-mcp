@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { DEFAULT_BASE_DOMAIN, readConfig } from '../src/config.js';
+import { DEFAULT_BASE_DOMAIN, readConfig, setting } from '../src/config.js';
 import { EXPORT_TOOL } from '../src/export.js';
 import { MOVE_TOOLS } from '../src/move.js';
 import { READ_TOOLS } from '../src/tools.js';
@@ -36,13 +36,14 @@ test('the extension starts the built server that the package also runs', () => {
   assert.deepEqual(pkg.files, ['dist/src']);
 });
 
-test('the extension asks for the workspace and, as options, the base domain and the export folder, and asks for no secret', () => {
+test('the extension asks for the workspace and, as options, the base domain, the export folder and the folder of files to send, and asks for no secret', () => {
   assert.deepEqual(manifest.server.mcp_config.env, {
     GLASSIX_WORKSPACE: '${user_config.workspace}',
     GLASSIX_BASE_DOMAIN: '${user_config.base_domain}',
     GLASSIX_EXPORT_FOLDER: '${user_config.export_folder}',
+    GLASSIX_FILES_FOLDER: '${user_config.files_folder}',
   });
-  assert.deepEqual(Object.keys(manifest.user_config), ['workspace', 'base_domain', 'export_folder']);
+  assert.deepEqual(Object.keys(manifest.user_config), ['workspace', 'base_domain', 'export_folder', 'files_folder']);
   assert.equal(manifest.user_config.workspace.required, true);
   assert.equal(manifest.user_config.workspace.default, undefined);
   // An optional setting with no default would reach the server as the text "${user_config.base_domain}".
@@ -56,6 +57,15 @@ test('the extension asks for the workspace and, as options, the base domain and 
   assert.equal(manifest.user_config.export_folder.default, '');
   for (const value of ['', '${user_config.export_folder}']) {
     assert.equal(readConfig({ GLASSIX_WORKSPACE: 'acme', GLASSIX_EXPORT_FOLDER: value }).exportFolder, undefined);
+  }
+
+  // Sending files from the computer stays off the same way: the server reads the setting through setting(), and an empty folder is off.
+  assert.equal(manifest.user_config.files_folder.type, 'directory');
+  assert.equal(manifest.user_config.files_folder.required, false);
+  assert.equal(manifest.user_config.files_folder.default, '');
+  assert.match(index, /setting\(process\.env, 'GLASSIX_FILES_FOLDER'\)\) \}/);
+  for (const value of ['', '${user_config.files_folder}']) {
+    assert.equal(setting({ GLASSIX_FILES_FOLDER: value }, 'GLASSIX_FILES_FOLDER'), '');
   }
 
   assert.equal(manifest.user_config.workspace.type, 'string');

@@ -20,6 +20,7 @@ The extension holds everything it needs, and Claude Desktop runs it with its own
 3. Claude Desktop shows what the extension is and which tools it has. Choose to install it.
 4. Enter your **Workspace name**: the first part of your Glassix address (`your-workspace` in `your-workspace.glassix.com`). Leave **Base domain (advanced)** as `glassix.com`.
    To save conversations as PDF or HTML files, also choose a **Folder for exported conversations**: a folder of its own. Left empty, exporting stays off.
+   To send files from your computer, choose a **Folder of files you can send**: one folder that holds only files you would send to any customer, not the export folder. Left empty, no file is read from your computer.
 5. Turn the extension on, and ask Claude to sign in to Glassix.
 
 ## Install it from npm
