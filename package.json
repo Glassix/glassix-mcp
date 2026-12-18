@@ -1,6 +1,6 @@
 {
   "name": "@glassix/mcp",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "private": true,
   "description": "Glassix MCP connector: read, search and act on Glassix conversations from an AI assistant",
   "license": "UNLICENSED",

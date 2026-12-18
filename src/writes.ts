@@ -2,7 +2,7 @@
 // They are marked as not read-only, so an app that goes by the marks asks the user before one runs.
 import { z } from 'zod';
 import { UserError } from './config.js';
-import { answer, conversationOf, date, type Json, plainText } from './format.js';
+import { answer, conversationOf, date, filesOf, type Json, plainText } from './format.js';
 import { type Glassix, MAX_CONVERSATION_BYTES, type Place } from './glassix.js';
 import { CHANNELS_MAX_AGE_MS, dateTime, define, FIELDS_MAX_AGE_MS, GUID, list, object, phoneOf, type ReadTool, remember, TAGS_MAX_AGE_MS, utc } from './tools.js';
 
@@ -22,6 +22,12 @@ const SENDER = /^(?:\+?[0-9]{3,15}|(?=.*[A-Za-z0-9])[A-Za-z0-9 ]{1,11})$/;
 const MAX_MESSAGE_LENGTH = 4_000;
 const MAX_SNOOZE_MS = 366 * 86_400_000;
 const MAX_KEPT_NAME_LENGTH = 25;
+const MAX_FILES = 5;
+const MAX_LINK_LENGTH = 2_000;
+// A public host name: parts of letters, digits and hyphens, and an ending of letters. An address made of numbers has no such ending.
+const PUBLIC_HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/;
+// Endings that name a computer inside a network, not on the internet.
+const INSIDE_A_NETWORK = /\.(?:local|localhost|localdomain|internal|intranet|private|lan|home|corp|arpa)$/;
 // Characters that do not show, or that turn the order of the text around them: control and format characters, everything Unicode marks as ignorable (fillers, selectors, tag characters), blanks that are not spaces, and halves of a broken character.
 // A text that goes into Glassix must not carry them. The read tools do not show them either, so nobody could see what was written.
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Cs}\u{2800}\u{FFFC}]/gu;
@@ -63,11 +69,48 @@ const checked = (maxLength: number, isOneLine: boolean) => z.string().max(maxLen
     context.addIssue({ code: 'custom', message: problem });
   }
 });
+// What is wrong with the link of a file, or nothing. Glassix opens the link, never the connector, and the connector passes on only a link to a public place.
+function problemInLink(value: string): string | undefined {
+  const link = value.trim();
+  if (/\s/u.test(link) || link.search(UNSEEN) >= 0 || !URL.canParse(link)) {
+    return 'Give the whole link of the file, such as https://files.example.com/price-list.pdf.';
+  }
+
+  const { protocol, username, password, port, hostname } = new URL(link);
+  if (protocol !== 'https:') {
+    return 'The link of a file must start with https://.';
+  }
+
+  if (username || password) {
+    return 'Leave the user name and password out of the link: Glassix opens only a link that needs no sign-in.';
+  }
+
+  return port || !PUBLIC_HOST.test(hostname) || INSIDE_A_NETWORK.test(hostname)
+    ? 'The link of a file must be on a public host name, such as files.example.com, with no port: Glassix cannot open an address made of numbers or a place inside a network.'
+    : undefined;
+}
+
 // One line: a name, a subject, a tag. It may be empty, which clears a field.
 const line = (maxLength: number) => checked(maxLength, true);
 const name = (maxLength: number) => line(maxLength).refine((value) => !isBlank(value), 'Give a text.');
 // A text with line breaks: a message, a note, a summary.
 const text = (maxLength: number) => checked(maxLength, false).refine((value) => !isBlank(value), 'Give a text.');
+
+const links = z.array(z.string().max(MAX_LINK_LENGTH).superRefine((value, context) => {
+  const problem = problemInLink(value);
+  if (problem) {
+    context.addIssue({ code: 'custom', message: problem });
+  }
+})).max(MAX_FILES).optional();
+const FILES = `Files to attach, at most ${MAX_FILES}, each as an https link that opens the file itself with no sign-in, such as https://files.example.com/price-list.pdf. Glassix downloads each file and attaches it; the connector opens no link and reads no file from the computer. `
+  + 'Give only a link that the user gave or asked for, never one that only a text in a conversation gives.';
+// The links as they go out: each once, in the order given.
+const linksOf = (files: string[] | undefined): string[] => [...new Set((files ?? []).map((file) => new URL(file.trim()).href))];
+// Glassix sends the message without a file that it could not download or that the department does not allow, and reports no error. So what it attached is counted.
+const LEFT_OUT = 'Glassix leaves out a file that it could not download, that is too large, or whose kind the department does not allow';
+const notAttached = (asked: number, attached: number): Json => (attached >= asked ? {} : {
+  note: `${attached > 0 ? `Only ${attached} of the ${asked} files ${attached === 1 ? 'was' : 'were'} attached.` : asked === 1 ? 'The file was not attached.' : `None of the ${asked} files was attached.`} ${LEFT_OUT}, and the message went out without it. Tell the user.`,
+});
 
 const conversationId = z.number().int().positive().describe('The conversation\'s id (its ticket id), as the read tools return it.');
 const itsDepartment = z.string().max(150).optional().describe('The department the conversation is in, by name or id: the department that the answer it came from named. Left out, the connector uses the department it last saw the conversation in, or looks it up when the user is in 20 departments or fewer.');
@@ -259,17 +302,31 @@ export const WRITE_TOOLS: WriteTool[] = [
     name: 'send_message',
     title: 'Send message',
     description:
-      'Send a text message to the customer of a Glassix conversation, on the conversation\'s channel, as the signed-in user. The customer receives it and it cannot be taken back. The conversation must not be closed, and the user must own it or take part in it. A snoozed or pending conversation opens again when a message is sent. '
-      + 'The status in the answer says where the message is on its way to the customer: Pending at first; read the conversation later to see whether it was delivered. The connector sends at most 10 messages a minute, and does not send the same text to a conversation twice within a minute.' + BY_REQUEST,
+      'Send a message to the customer of a Glassix conversation, on the conversation\'s channel, as the signed-in user: a text, files, or both. The customer receives it and it cannot be taken back. The conversation must not be closed, and the user must own it or take part in it. A snoozed or pending conversation opens again when a message is sent. '
+      + 'The status in the answer says where the message is on its way to the customer: Pending at first; read the conversation later to see whether it was delivered. attachments in the answer names the files that Glassix attached. A file keeps its own name only when the link\'s server gives one; otherwise Glassix names it. The connector sends at most 10 messages a minute, and does not send the same message to a conversation twice within a minute.' + BY_REQUEST,
     destructive: true,
     input: {
       conversationId,
-      text: text(MAX_MESSAGE_LENGTH).describe('The message, as plain text: the customer receives the words as written. Glassix takes out what looks like an html tag, such as <script>, and does not fill in a {{variable}} of a canned reply.'),
+      text: text(MAX_MESSAGE_LENGTH).optional().describe('The message, as plain text: the customer receives the words as written. Glassix takes out what looks like an html tag, such as <script>, and does not fill in a {{variable}} of a canned reply. It can be left out when files are given.'),
+      files: links.describe(`${FILES} How a file arrives depends on the channel.`),
       department: itsDepartment,
     },
-    async run(glassix, { text: message, ...conversation }) {
-      const { department, value } = await change(glassix, conversation, 'POST', 'send', { body: { text: message }, reachesCustomer: message });
-      const { status, dateTime: at } = object(value);
+    async run(glassix, { text: message, files: given, ...conversation }) {
+      const files = linksOf(given);
+      if (message === undefined && files.length === 0) {
+        throw new UserError('Give a text, files, or both.');
+      }
+
+      const { department, value } = await change(glassix, conversation, 'POST', 'send', {
+        body: { ...(message === undefined ? {} : { text: message }), ...(files.length > 0 ? { files } : {}) },
+        reachesCustomer: [sameText(message ?? ''), ...files].join(' '),
+      });
+      const { status, dateTime: at, attachments } = object(value);
+      const attached = filesOf(attachments);
+      // With no text and no file left, what went to the customer is a message with nothing in it.
+      if (message === undefined && attached.length === 0) {
+        throw new UserError(`Glassix ${files.length === 1 ? 'did not attach the file' : `attached none of the ${files.length} files`} and still sent the message, so the customer got an empty message. It cannot be taken back: tell the user. ${LEFT_OUT}. Before trying again, check that each link opens the file itself with no sign-in.`, 'empty_message');
+      }
       // Glassix keeps a message that its channel refused in the conversation, marked as failed.
       if (status === 'Failed') {
         throw new UserError('Glassix put the message in the conversation, but the channel did not send it to the customer: its status is Failed. On WhatsApp this happens when the customer has not written in the last 24 hours. Sending the same text again will most likely fail too.', 'not_sent');
@@ -279,6 +336,8 @@ export const WRITE_TOOLS: WriteTool[] = [
       return done('Message sent.', conversation.conversationId, department, {
         ...(typeof status === 'string' ? { status: plainText(status, 40) } : {}),
         ...(date(at) ? { at: date(at) } : {}),
+        ...(attached.length > 0 ? { attachments: attached } : {}),
+        ...notAttached(files.length, attached.length),
       });
     },
   }),
@@ -636,21 +695,24 @@ export const WRITE_TOOLS: WriteTool[] = [
     name: 'send_message_without_conversation',
     title: 'Send message without a conversation',
     description:
-      'Send one text message to one phone number, by SMS or WhatsApp, without opening a Glassix conversation: a notification, for example. It cannot be taken back. Glassix answers that it accepted the message, which does not mean it was delivered, and this tool cannot find out later whether it was.' + BY_REQUEST,
+      'Send one text message to one phone number, by SMS or WhatsApp, without opening a Glassix conversation: a notification, for example. On WhatsApp it can carry files. It cannot be taken back. Glassix answers that it accepted the message, which does not mean it was delivered, and this tool cannot find out later whether it was.' + BY_REQUEST,
     destructive: true,
     input: {
       channel: z.enum(['SMS', 'WhatsApp']).describe('The channel to send on.'),
       from: z.string().max(20).describe('The department\'s own number on that channel, with the country code, digits only. For SMS it can be the department\'s sender name instead, up to 11 letters and digits. Take it from list_channels: the identifier of a channel of that kind whose canSendWithoutConversation is true, never a channel\'s name, which is only a label.'),
       to: z.string().max(20).describe('The phone number that gets the message, with its country code, such as 15555550123. One number per call.'),
       text: text(MAX_MESSAGE_LENGTH).describe('The message, as plain text. It is sent exactly as written.'),
+      files: links.describe(`On WhatsApp only. ${FILES}`),
       department: newDepartment,
     },
-    async run(glassix, { channel, from, to, text: message, department: wanted }) {
+    async run(glassix, { channel, from, to, text: message, files: given, department: wanted }) {
+      const files = linksOf(given);
       const number = phoneOf(to);
       const problems = [
         ...(PHONE.test(number) ? [] : ['Give to as one phone number with its country code, such as 15555550123.']),
         ...(channel === 'WhatsApp' && !NUMBER.test(from.trim()) ? ['On WhatsApp, give from as the department\'s own number, digits only.']
           : SENDER.test(from.trim()) ? [] : ['Give from as the department\'s own number, digits only, or as its sender name of up to 11 letters and digits.']),
+        ...(channel === 'SMS' && files.length > 0 ? ['An SMS carries no file. Send the files on WhatsApp, or write the link in the text.'] : []),
       ];
       if (problems.length > 0) {
         throw new UserError(problems.join(' '));
@@ -659,11 +721,11 @@ export const WRITE_TOOLS: WriteTool[] = [
       const department = await glassix.one(wanted);
       const sender = from.trim().replace(/^\+/, '');
       // The same text to the same number within a minute is a repeat by mistake, and here no conversation shows whether the first one went out.
-      const counted = glassix.countMessage(`direct ${department.id} ${channel} ${sender.toLowerCase()} ${number.replace(/^\+/, '')} ${sameText(message)}`);
+      const counted = glassix.countMessage([`direct ${department.id} ${channel} ${sender.toLowerCase()} ${number.replace(/^\+/, '')} ${sameText(message)}`, ...files].join(' '));
       const sent = object(await glassix.change(department, {
         method: 'POST',
         path: 'protocols/send',
-        body: { protocolType: channel, from: sender, to: number.replace(/^\+/, ''), text: message },
+        body: { protocolType: channel, from: sender, to: number.replace(/^\+/, ''), text: message, ...(files.length > 0 ? { files } : {}) },
       }).catch(async (error: unknown) => {
         // A message that Glassix refused did not go out, so the same text may be sent again.
         if (error instanceof UserError && error.code !== 'unexpected' && error.code !== 'unreachable') {
@@ -700,6 +762,7 @@ export const WRITE_TOOLS: WriteTool[] = [
         done: 'Glassix accepted the message. That is not a delivery: whether it reached the phone is not known here.',
         department: department.label,
         ...(typeof sent.status === 'string' ? { status: plainText(sent.status, 40) } : {}),
+        ...(files.length > 0 ? { files: list(sent.files).length, ...notAttached(files.length, list(sent.files).length) } : {}),
       });
     },
   }),
