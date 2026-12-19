@@ -30,7 +30,7 @@ Choose the number with [semantic versioning](https://semver.org): a new tool or 
    ```
 
 2. Set the same version in `manifest.json` (`"version"`), in `src/index.ts` (the server's `version`) and in `plugin/.claude-plugin/plugin.json`, twice: its `version` and the package it starts, `glassix-mcp@0.8.0` in `mcpServers.glassix.args`. `test/release.test.ts` fails when they disagree.
-3. Change the version in the README's examples (`glassix-mcp@0.7.0` and `build/glassix-mcp-0.7.0.mcpb`). Search for the old number to find them all.
+3. Change the version in the README's examples (`glassix-mcp@0.7.1` and `build/glassix-mcp-0.7.1.mcpb`). Search for the old number to find them all.
 4. If you added, removed or renamed a tool, list it in `manifest.json`'s `tools`, with a one-line description. The tests compare the list with the tools the server registers.
 5. Run the checks:
 
