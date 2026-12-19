@@ -112,8 +112,12 @@ test('the plugin starts this version of the package with npx, pinned, and with n
   assert.deepEqual(plugin.mcpServers.glassix, {
     command: 'npx',
     args: ['-y', `${pkg.name}@${pkg.version}`],
-    env: manifest.server.mcp_config.env,
+    // Each option under the one name Anthropic's directory accepts for it: CLAUDE_PLUGIN_OPTION_ and the option's key in capitals, with exactly the option as its value.
+    env: Object.fromEntries(Object.keys(plugin.userConfig).map((key) => [`CLAUDE_PLUGIN_OPTION_${key.toUpperCase()}`, `\${user_config.${key}}`])),
   });
+  // The server reads every one of them: it is the extension's setting under the plugin's name.
+  assert.deepEqual(Object.keys(plugin.mcpServers.glassix.env).map((name) => name.replace(/^CLAUDE_PLUGIN_OPTION_/, 'GLASSIX_')), Object.keys(manifest.server.mcp_config.env));
+  assert.equal(readConfig({ CLAUDE_PLUGIN_OPTION_WORKSPACE: 'acme', CLAUDE_PLUGIN_OPTION_BASE_DOMAIN: plugin.userConfig.base_domain.default }).host, `acme.${DEFAULT_BASE_DOMAIN}`);
 });
 
 test('the plugin asks for the same settings as the extension, and for no secret', () => {

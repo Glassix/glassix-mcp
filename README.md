@@ -46,24 +46,24 @@ Open Settings, Developer, Edit Config, and add the server to `claude_desktop_con
   "mcpServers": {
     "glassix": {
       "command": "npx",
-      "args": ["-y", "glassix-mcp@0.7.1"],
+      "args": ["-y", "glassix-mcp@0.7.2"],
       "env": { "GLASSIX_WORKSPACE": "your-workspace" }
     }
   }
 }
 ```
 
-Restart Claude Desktop. If it cannot start `npx` on Windows, use `"command": "cmd"` and `"args": ["/c", "npx", "-y", "glassix-mcp@0.7.1"]`.
+Restart Claude Desktop. If it cannot start `npx` on Windows, use `"command": "cmd"` and `"args": ["/c", "npx", "-y", "glassix-mcp@0.7.2"]`.
 
 ### Claude Code
 
 ```
-claude mcp add glassix --env GLASSIX_WORKSPACE=your-workspace -- npx -y glassix-mcp@0.7.1
+claude mcp add glassix --env GLASSIX_WORKSPACE=your-workspace -- npx -y glassix-mcp@0.7.2
 ```
 
 This adds it for the project you are in. Add `--scope user` to have it in every project.
 
-The version is written out (`@0.7.1`), so that a new version runs only when you choose it. See [Updating](#updating).
+The version is written out (`@0.7.2`), so that a new version runs only when you choose it. See [Updating](#updating).
 
 ## Build it from this repository
 
@@ -266,7 +266,7 @@ No token is ever written to a file or a log, and no tool returns one. When Glass
 ## Updating
 
 - **Extension**: download the new `.mcpb` from the [latest release](https://github.com/Glassix/glassix-mcp/releases/latest) and open it with Claude Desktop, as when you installed it.
-- **npm**: change the version in your configuration, such as `glassix-mcp@0.7.1`, to the new one, and restart the app. The [releases](https://github.com/Glassix/glassix-mcp/releases) list the versions and what changed.
+- **npm**: change the version in your configuration, such as `glassix-mcp@0.7.2`, to the new one, and restart the app. The [releases](https://github.com/Glassix/glassix-mcp/releases) list the versions and what changed.
 - **From this repository**:
 
   ```
@@ -313,13 +313,13 @@ Builds the Claude Desktop extension, `build/glassix-mcp-<version>.mcpb`, and pri
 
 ```
 npx @anthropic-ai/mcpb@2.1.2 validate manifest.json
-npx @anthropic-ai/mcpb@2.1.2 info build/glassix-mcp-0.7.1.mcpb
+npx @anthropic-ai/mcpb@2.1.2 info build/glassix-mcp-0.7.2.mcpb
 ```
 
 ### Releasing
 
 1. Give the new version to `package.json`, `manifest.json` and the server's name in `src/index.ts`; the tests check that the three agree. Change it also in the examples in this README.
-2. Push a tag such as `v0.7.1` on that commit. The **Publish to npm** workflow runs the tests and stages the version on npm through trusted publishing. No npm token is stored anywhere.
+2. Push a tag such as `v0.7.2` on that commit. The **Publish to npm** workflow runs the tests and stages the version on npm through trusted publishing. No npm token is stored anywhere.
 3. An owner of the package approves the staged version on npmjs.com, with two-factor authentication. Then it is live.
 4. Publish a GitHub release for the tag. The **Claude Desktop extension** workflow checks the extension on Windows and macOS and attaches it, with its SHA-256, to the release.
 

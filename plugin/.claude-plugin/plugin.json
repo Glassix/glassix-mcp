@@ -1,7 +1,7 @@
 {
   "name": "glassix",
   "displayName": "Glassix",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Work with your Glassix conversations: read them, answer customers, assign, tag, move and export them. Runs on your computer; you sign in through the browser with your Glassix login.",
   "author": {
     "name": "Glassix",
@@ -56,13 +56,13 @@
       "command": "npx",
       "args": [
         "-y",
-        "glassix-mcp@0.7.1"
+        "glassix-mcp@0.7.2"
       ],
       "env": {
-        "GLASSIX_WORKSPACE": "${user_config.workspace}",
-        "GLASSIX_BASE_DOMAIN": "${user_config.base_domain}",
-        "GLASSIX_EXPORT_FOLDER": "${user_config.export_folder}",
-        "GLASSIX_FILES_FOLDER": "${user_config.files_folder}"
+        "CLAUDE_PLUGIN_OPTION_WORKSPACE": "${user_config.workspace}",
+        "CLAUDE_PLUGIN_OPTION_BASE_DOMAIN": "${user_config.base_domain}",
+        "CLAUDE_PLUGIN_OPTION_EXPORT_FOLDER": "${user_config.export_folder}",
+        "CLAUDE_PLUGIN_OPTION_FILES_FOLDER": "${user_config.files_folder}"
       }
     }
   }

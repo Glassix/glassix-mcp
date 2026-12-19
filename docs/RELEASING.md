@@ -30,7 +30,7 @@ Choose the number with [semantic versioning](https://semver.org): a new tool or 
    ```
 
 2. Set the same version in `manifest.json` (`"version"`), in `src/index.ts` (the server's `version`) and in `plugin/.claude-plugin/plugin.json`, twice: its `version` and the package it starts, `glassix-mcp@0.8.0` in `mcpServers.glassix.args`. `test/release.test.ts` fails when they disagree.
-3. Change the version in the README's examples (`glassix-mcp@0.7.1` and `build/glassix-mcp-0.7.1.mcpb`). Search for the old number to find them all.
+3. Change the version in the README's examples (`glassix-mcp@0.7.2` and `build/glassix-mcp-0.7.2.mcpb`). Search for the old number to find them all.
 4. If you added, removed or renamed a tool, list it in `manifest.json`'s `tools`, with a one-line description. The tests compare the list with the tools the server registers.
 5. Run the checks:
 
@@ -149,7 +149,7 @@ The trusted publisher's fields cannot be edited: to change one, delete the trust
 
 ### In Anthropic's directory
 
-The plugin is submitted once, at [claude.ai/directory/manage](https://claude.ai/directory/manage): **Submit new** → **Plugin bundle**, repository `Glassix/glassix-mcp`, plugin path `plugin`, and as **Branch or tag** the tag of the latest release. Following a tag, and not `main`, means the directory never offers a plugin whose npm version has not been approved yet. The plugin came after the tag `v0.7.0`, so until the next release has a tag that holds it, give `main` (its plugin names 0.7.0, which is on npm), and change it to the tag at that release. Submitting needs a paid Claude plan; in a Team or Enterprise organisation, an Owner submits. The submitter's GitHub account, connected on claude.ai, needs push access to the repository.
+The plugin is submitted once, at [claude.ai/directory/manage](https://claude.ai/directory/manage): **Submit new** → **Plugin bundle**, repository `Glassix/glassix-mcp`, plugin path `plugin`, and as **Branch or tag** the tag of the latest release. Following a tag, and not `main`, means the directory never offers a plugin whose npm version has not been approved yet. The directory accepts a plugin whose server runs on the user's computer, as this one does, only from a Verified organisation: the request is made under **Help and appeals** on that page, a person at Anthropic decides it, and until then the validation of step 1 blocks the submission. Submitting needs a paid Claude plan; in a Team or Enterprise organisation, an Owner submits. The submitter's GitHub account, connected on claude.ai, needs push access to the repository.
 
 Before submitting, check the plugin with Claude Code:
 
@@ -158,7 +158,7 @@ claude plugin validate ./plugin --strict
 claude plugin validate . --strict
 ```
 
-The directory's own checks are stricter. Among them: the plugin starts `npx` with `-y` and an exact version, with no `cmd /c`; the plugin folder holds only text files and images; its README has at least 40 words; and no setting is a secret. The listing's icon is `plugin/.claude-plugin/icon.png`, a square PNG of 512 to 2048 pixels; the directory takes it the first time the plugin is saved or submitted, and later changes to the file do not change the listing.
+The directory's own checks are stricter. Among them: the plugin starts `npx` with `-y` and an exact version, with no `cmd /c`; the plugin folder holds only text files and images; its README has at least 40 words; no setting is a secret; and each option reaches the server under the name `CLAUDE_PLUGIN_OPTION_` and the option's key in capitals, with exactly `${user_config.<key>}` as its value, which is why the server reads those names beside its `GLASSIX_` ones. The listing's icon is `plugin/.claude-plugin/icon.png`, a square PNG of 512 to 2048 pixels; the directory takes it the first time the plugin is saved or submitted, and later changes to the file do not change the listing.
 
 ## Troubleshooting
 
