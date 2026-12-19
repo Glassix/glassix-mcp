@@ -113,7 +113,7 @@ export function shownTemplate(template: Template, isAll: boolean): Json {
 export async function templatesIn(glassix: Glassix, department: Place, account: string, isFresh = false): Promise<Template[]> {
   const value = await glassix.listed(department, 'whatsapp/templates/getall', TEMPLATES_MAX_AGE_MS, isFresh, { whatsappBusinessAccountId: account, useCache: 'true' }).catch((error: unknown) => {
     if (error instanceof UserError && error.code === 'bad_request' && /whatsappBusinessAccountId/i.test(error.message)) {
-      throw new UserError(`Glassix has no WhatsApp business account ${account} for this company. Give the id of the account of one of its WhatsApp numbers on Meta's Cloud API or Vonage: the user finds it in the WhatsApp settings of Glassix or in Meta Business Manager. Numbers on Twilio have no list here.`, 'no_such_account');
+      throw new UserError(`Glassix has no WhatsApp business account ${account} for this company. Give the id of the account of one of its WhatsApp numbers on Meta's Cloud API or Vonage: list_channels gives it for each WhatsApp number as whatsappBusinessAccountId, and the user finds it in the WhatsApp settings of Glassix or in Meta Business Manager. Numbers on Twilio have no list here.`, 'no_such_account');
     }
 
     if (error instanceof UserError && error.code === 'not_found') {

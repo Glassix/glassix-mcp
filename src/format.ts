@@ -546,8 +546,11 @@ export const CHANNEL_KINDS = ['WhatsApp', 'SMS', 'Mail', 'AppleBusinessChat'] as
 
 // A channel the department writes to customers from. Glassix says "ticket" where the connector says "conversation".
 // Only the four kinds the list is for are taken, each written one way.
+// The id of a WhatsApp business account as Glassix gives it for a number: digits, as a text or as a number. Anything else is not passed on.
+const ACCOUNT_ID = /^[1-9][0-9]{0,19}$/;
 export function channelOf(source: unknown): Json {
-  const { protocolType, identifier, name, isDefault, canSendWithoutTicket } = object(source);
+  const { protocolType, identifier, name, isDefault, canSendWithoutTicket, whatsappBusinessAccountId } = object(source);
+  const account = typeof whatsappBusinessAccountId === 'number' && Number.isSafeInteger(whatsappBusinessAccountId) ? String(whatsappBusinessAccountId) : typeof whatsappBusinessAccountId === 'string' ? whatsappBusinessAccountId.trim() : '';
   const kind = CHANNEL_KINDS.find((each) => typeof protocolType === 'string' && each.toLowerCase() === protocolType.toLowerCase());
   if (!kind || !label(identifier)) {
     return {};
@@ -559,6 +562,8 @@ export function channelOf(source: unknown): Json {
     name: label(name),
     isDefault: isDefault === true ? true : undefined,
     canSendWithoutConversation: canSendWithoutTicket === true,
+    // Only a WhatsApp number has one, and only where Glassix gives it.
+    whatsappBusinessAccountId: kind === 'WhatsApp' && ACCOUNT_ID.test(account) ? account : undefined,
   });
 }
 
