@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import { z } from 'zod';
 import { UserError } from './config.js';
-import { answer, buttonsOf, cleanText, conversationOf, customerLastWroteOf, date, filesOf, type Json, movedTo, plainText, withoutSecrets } from './format.js';
+import { answer, buttonsOf, cleanText, closeTo, conversationOf, customerLastWroteOf, date, filesOf, type Json, movedTo, plainText, withoutSecrets } from './format.js';
 import { formOf, lacksOnlyEnding, LOCAL_KINDS, type LocalFile, MAX_LOCAL_FILE_BYTES, MAX_LOCAL_FILES, problemInName, quotedName, readLocalFiles } from './localfiles.js';
 import { ACCOUNT, filled, MAX_TEMPLATE_TEXT } from './templates.js';
 import { type Glassix, MAX_CONVERSATION_BYTES, type Place } from './glassix.js';
@@ -304,6 +304,19 @@ async function once<T>(glassix: Glassix, what: string, refusal: (earlier: string
 
 const sameText = (text: string): string => text.trim().replace(/\s+/g, ' ').toLowerCase();
 
+// A canned reply's text holds variables such as {{customerName}}. Glassix fills them in only when an agent inserts the reply in its own app: in a text sent from here
+// the customer would read the braces. A message cannot be taken back, so such a text is not sent.
+const VARIABLE = /\{\{\s*[\p{L}_][\p{L}\p{N}_.]*\s*\}\}/gu;
+function withoutVariables(text: string | undefined, outcome = 'Nothing was sent.'): void {
+  const left = [...new Set(text?.match(VARIABLE) ?? [])];
+  if (left.length > 0) {
+    throw new UserError(`The text holds ${quoted(left.slice(0, 5))}, ${left.length === 1 ? 'a variable' : 'variables'} of a canned reply that Glassix does not fill in for a message sent from here: the customer would get ${left.length === 1 ? 'it' : 'them'} as written. ${outcome} Write the value in ${left.length === 1 ? 'its' : 'their'} place: the customer's name is in the conversation, and the user's own name in who_am_i. If the user does want these very characters to go out, they send the message from Glassix.`, 'unfilled_variable');
+  }
+}
+
+// In most countries a phone number with its country code has 11 digits or more. A shorter one is more often a number whose code was left out, which reaches another phone or none.
+const MAX_SHORT_NUMBER_DIGITS = 10;
+
 async function changeNow(
   glassix: Glassix,
   { conversationId: id, department: wanted }: { conversationId: number; department?: string | undefined },
@@ -375,7 +388,7 @@ async function changeNow(
 
     if (error.code === 'bad_request' && !(conversation instanceof Error)) {
       // The copy that a move closed is "already closed" and may "already" have the owner asked for. Saying so would hide that the conversation goes on elsewhere, where it is neither.
-      if ((conversation as Json).state === 'Closed' && movedTo(conversation) && sent.query?.nextState !== 'Open') {
+      if ((conversation as Json).state === 'Closed' && movedTo(conversation)) {
         throw new UserError(closedRefusal(id, conversation as Json), 'closed');
       }
 
@@ -415,7 +428,12 @@ async function spelled(glassix: Glassix, department: Place, tags: string[]): Pro
 
   const unknown = found.filter((tag): tag is string => typeof tag === 'string');
   if (unknown.length > 0) {
-    throw new UserError(`The department ${department.label} has no tag ${quoted(unknown)}, so nothing was changed. list_tags shows its tags.`, 'no_such_tag');
+    // A department can have hundreds of tags. The ones a slip away from each unknown name are given, so that the user can be asked which one they meant.
+    const known = list(await glassix.listed(department, 'tenants/gettags', TAGS_MAX_AGE_MS).catch(() => [])).map(object).filter((tag) => typeof tag.name === 'string' && tag.allowAgent !== false).map((tag) => tag.name as string);
+    const close = unknown.map((tag) => ({ tag, ...closeTo(tag, known) })).filter(({ names }) => names.length > 0)
+      .map(({ tag, names, more }) => `for ${quoted([tag])}: ${quoted(names)}${more > 0 ? `, and ${more} more` : ''}`);
+
+    throw new UserError(`The department ${department.label} has no tag ${quoted(unknown)}, so nothing was changed. ${close.length > 0 ? `Close names, ${close.join('; ')}. Ask the user which one they mean when it is not plain. ` : ''}list_tags shows its tags.`, 'no_such_tag');
   }
 
   const kept = (found as Json[]).filter((tag) => tag.allowAgent === false).map((tag) => tag.name as string);
@@ -449,6 +467,7 @@ export const WRITE_TOOLS: WriteTool[] = [
     },
     async run(glassix, { text: message, files: given, buttons, whatsAppTemplate: template, localFiles: names, ...conversation }) {
       const files = linksOf(given);
+      withoutVariables(message);
       if (names && (files.length > 0 || buttons || template)) {
         throw new UserError('Send files from the computer with a text only: not with links, buttons or a template. Glassix would drop them or the links.');
       }
@@ -498,7 +517,7 @@ export const WRITE_TOOLS: WriteTool[] = [
           channel = typeof before.primaryProtocolType === 'string' ? before.primaryProtocolType : '';
           // On SMS Glassix sends the text without a document, and puts a text of its own in place of the message when the file is a picture. Neither is what was asked for.
           if (channel === 'SMS' && (files.length > 0 || local.length > 0)) {
-            throw new UserError(`Conversation ${conversation.conversationId} is on SMS, which carries no file, so nothing was sent${local.length > 0 ? ' and no file was uploaded' : ''}. Write the file's link in the text instead, or send the file on another channel, if the user wants that.`, 'no_file_on_sms');
+            throw new UserError(`Conversation ${conversation.conversationId} is on SMS, which carries no file, so nothing was sent${local.length > 0 ? ' and no file was uploaded' : ''}. ${local.length > 0 ? 'A file from the computer has no link to write in the text: it can go to this customer on another channel only, such as email, if the user wants that.' : 'Write the file\'s link in the text instead, or send the file on another channel, if the user wants that.'}`, 'no_file_on_sms');
           }
 
           if (buttons) {
@@ -578,7 +597,7 @@ export const WRITE_TOOLS: WriteTool[] = [
   writeTool({
     name: 'add_note',
     title: 'Add note',
-    description: 'Add an internal note to a Glassix conversation, as the signed-in user. Agents see notes; the customer never does. Each call adds a note: the same text given again within a minute is refused, as a repeat by mistake.' + BY_REQUEST,
+    description: 'Add an internal note to a Glassix conversation, as the signed-in user. Agents see notes; the customer never does. Each call adds a note: the same text given again within a minute is refused, as a repeat by mistake. Glassix keeps the line breaks of a note, and takes out its empty lines and the blanks at the start of a line.' + BY_REQUEST,
     destructive: false,
     input: {
       conversationId,
@@ -655,10 +674,16 @@ export const WRITE_TOOLS: WriteTool[] = [
 
       remember(glassix, ticket, department);
       const created = conversationOf(ticket, department.label);
+      const keptName = list(created.customers).map(object).map((each) => each.name).find((each): each is string => typeof each === 'string');
       const notes = [
         ...(sendGreeting ? ['Glassix was asked to send the department\'s greeting to the customer. Read the conversation to see its text.'] : []),
         ...(owner === 'available_agent' && ticket.owner !== undefined && created.owner === 'unassigned' ? ['No agent was available, so the conversation waits with no owner.'] : []),
         ...((customerName?.trim().length ?? 0) > MAX_KEPT_NAME_LENGTH ? [`Glassix keeps the first ${MAX_KEPT_NAME_LENGTH} characters of a customer's name, so the name was cut.`] : []),
+        // Glassix keeps the name it already has for a customer it knows, and says nothing.
+        ...(customerName?.trim() && keptName !== undefined && keptName !== customerName.trim().slice(0, MAX_KEPT_NAME_LENGTH)
+          ? [`Glassix already knows this customer as ${quoted([keptName])} and kept that name, not the one given.`] : []),
+        ...(!isMail && identifier.replace(/^\+/, '').length <= MAX_SHORT_NUMBER_DIGITS
+          ? [`The customer's number has ${identifier.replace(/^\+/, '').length} digits, which is short for a number with its country code. Check it with the user before writing to the customer: a number without its code reaches another phone. If it is wrong, close this conversation and create one with the whole number.`] : []),
       ];
 
       return JSON.stringify({ done: 'Conversation created.', ...(notes.length > 0 ? { notes } : {}), ...created });
@@ -669,7 +694,7 @@ export const WRITE_TOOLS: WriteTool[] = [
     name: 'set_conversation_state',
     title: 'Set conversation state',
     description:
-      'Close, reopen, snooze or set as pending a Glassix conversation. A snoozed conversation opens again at the time given, or up to a minute later; to move that time, set it to Open first. In a department that is set up so, a conversation that opens again while its owner is offline goes to the queue with no owner. A closed conversation takes only Open. Closing a conversation that has no owner makes the signed-in user its owner. Some departments want tags or a summary on a conversation before it is closed: add them first with add_tags and set_summary.' + BY_REQUEST,
+      'Close, reopen, snooze or set as pending a Glassix conversation. A snoozed conversation opens again at the time given, or up to a minute later; to move that time, set it to Open first. In a department that is set up so, a conversation that opens again while its owner is offline goes to the queue with no owner. A closed conversation takes only Open, so when a conversation gets tags, a summary or a note and is then closed, close it last, after the other changes were answered. Closing a conversation that has no owner makes the signed-in user its owner. Some departments want tags or a summary on a conversation before it is closed: add them first with add_tags and set_summary.' + BY_REQUEST,
     destructive: true,
     input: {
       conversationId,
@@ -710,6 +735,7 @@ export const WRITE_TOOLS: WriteTool[] = [
       const notes = [
         ...(notifyCustomer ? ['Glassix was asked to send the customer the department\'s message for this change. Read the conversation to see its text.'] : []),
         // A day is not a time: "Thursday" given as a date alone opens the conversation in the night.
+        ...(snoozeUntil && /T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(snoozeUntil.trim()) ? ['snoozeUntil had no offset, so it was read as UTC. If the user meant their own time of day, set the conversation to Open and snooze it again with the offset, such as +02:00.'] : []),
         ...(snoozeUntil && /^\d{4}-\d{2}-\d{2}$/.test(snoozeUntil.trim()) ? ['snoozeUntil was a date alone, which is read as 00:00 UTC, so the conversation opens again at the start of that day in UTC. If the user meant an hour of the day, set it to Open and snooze it again with the time and its offset.'] : []),
       ];
 
@@ -965,15 +991,21 @@ export const WRITE_TOOLS: WriteTool[] = [
     input: {
       channel: z.enum(['SMS', 'WhatsApp']).describe('The channel to send on.'),
       from: z.string().max(20).describe('The department\'s own number on that channel, with the country code, digits only. For SMS it can be the department\'s sender name instead, up to 11 letters and digits. Take it from list_channels: the identifier of a channel of that kind whose canSendWithoutConversation is true, never a channel\'s name, which is only a label.'),
-      to: z.string().max(24).describe('The phone number that gets the message, with its country code, such as 15555550123. One number per call. A number given without its country code goes to another phone: ask the user when it is not clear.'),
+      to: z.string().max(24).describe('The phone number that gets the message, with its country code, such as 15555550123. One number per call. A number given without its country code goes to another phone: ask the user when it is not clear. Blanks, hyphens, a + and a leading 00 are taken out.'),
       text: text(MAX_MESSAGE_LENGTH).optional().describe('The message, as plain text. It is sent exactly as written. Needed unless a WhatsApp template is given. On WhatsApp a plain text, with or without files, is delivered only to a customer who wrote to that number in the last 24 hours.'),
       files: links.describe(`On WhatsApp only. ${FILES}`),
       whatsAppTemplate: templateInput.optional().describe(`On WhatsApp only. ${TEMPLATE} The template must belong to the account of the number given as from: otherwise Glassix sends its text as a plain message, which WhatsApp refuses outside the 24 hours, and this tool cannot see that.`),
+      numberIsComplete: z.boolean().optional().describe(`Only for a number of ${MAX_SHORT_NUMBER_DIGITS} digits or fewer, which is refused without it: true says that the user confirmed that the number is whole, with its country code, as numbers of Denmark, Norway or Singapore are. Never set it to get past the refusal without asking the user.`),
       department: newDepartment,
     },
-    async run(glassix, { channel, from, to, text: given, files: givenFiles, whatsAppTemplate: template, department: wanted }) {
+    async run(glassix, { channel, from, to, text: given, files: givenFiles, whatsAppTemplate: template, numberIsComplete = false, department: wanted }) {
       const files = linksOf(givenFiles);
       const number = dialled(to);
+      withoutVariables(given);
+      if (PHONE.test(number) && number.replace(/^\+/, '').length <= MAX_SHORT_NUMBER_DIGITS && !numberIsComplete) {
+        throw new UserError(`The number has ${number.replace(/^\+/, '').length} digits, which is short for a phone number with its country code: in most countries such a number has 11 digits or more. A number without its code reaches another phone or none, and the message cannot be taken back, so nothing was sent. Ask the user which country the number is in and give it with the code. If the user confirms that the number is whole as it is, call again with numberIsComplete true.`, 'short_number');
+      }
+
       const problems = [
         ...(template && (given !== undefined || files.length > 0) ? ['A template is sent alone: leave out text and files. Its text is the template\'s, with the values given.'] : []),
         ...(!template && given === undefined ? ['Give the text, or a WhatsApp template.'] : []),
@@ -1031,8 +1063,6 @@ export const WRITE_TOOLS: WriteTool[] = [
 
       const sentTo = number.replace(/^\+/, '');
       const fileNote = files.length > 0 ? notAttached(files.length, list(sent.files).length) : '';
-      // A number with its country code has 11 digits or more in most countries. A shorter one may be a number without its code, which reaches another phone or none.
-      const shortNote = sentTo.length <= 10 ? `The number has ${sentTo.length} digits, which is short for a number with its country code: if the code was left out, the message went to another phone or to none. Check the number with the user.` : '';
 
       return JSON.stringify({
         done: 'Glassix accepted the message. That is not a delivery: whether it reached the phone is not known here.',
@@ -1043,7 +1073,7 @@ export const WRITE_TOOLS: WriteTool[] = [
         ...(typeof sent.status === 'string' ? { status: plainText(sent.status, 40) } : {}),
         ...(template ? { template: `${plainText(template.name, 100)} (${plainText(template.language, 20)})`, text: cleanText(message, MAX_TEMPLATE_TEXT) } : {}),
         ...(files.length > 0 ? { files: list(sent.files).length } : {}),
-        ...(fileNote || shortNote ? { note: [fileNote, shortNote].filter(Boolean).join(' ') } : {}),
+        ...(fileNote ? { note: fileNote } : {}),
       });
     },
   }),

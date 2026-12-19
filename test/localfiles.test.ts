@@ -138,12 +138,12 @@ test('only a plain name inside the folder is taken: no path, no parent, no hidde
     ['../private/secret.pdf', /no "\.\."/], ['brochures/../../private/secret.pdf', /no "\.\."/], ['./price list.pdf', /no "\."/], ['brochures//x.png', /no empty part/],
     [join(OUTSIDE, 'secret.pdf'), /not a full path|hidden|character/], ['C:/Windows/win.ini', /not a full path/], ['/etc/passwd', /not a full path/], ['\\\\server\\share\\a.pdf', /not a full path/], ['brochures\\x.png', /not a full path/],
     ['.env', /hidden/], ['.ssh/id_rsa.txt', /hidden/], ['brochures/.private/x.pdf', /hidden/],
-    ['price list.pdf:secret.txt', /character/], ['price list.pdf.', /Only these kinds|character/], ['price list.pdf ', /character/], [' price list.pdf', /character/], [`price${String.fromCodePoint(0x202e)}fdp.exe`, /character/], ['CON.txt', /device/], ['nul.pdf', /device/],
+    ['price list.pdf:secret.txt', /character/], ['price list.pdf.', /character/], ['~$Contract.docx', /starts with ~\$/], ['brochures/~$x.pdf', /starts with ~\$/], ['price list.pdf ', /character/], [' price list.pdf', /character/], [`price${String.fromCodePoint(0x202e)}fdp.exe`, /character/], ['CON.txt', /device/], ['nul.pdf', /device/],
     ['run.exe', /Only these kinds/], ['archive.zip', /Only these kinds/], ['page.html', /Only these kinds/], ['no ending', /The name has no ending, such as \.pdf, that says what kind of file it is\. Only these kinds/], ['x'.repeat(256) + '.pdf', /too long/],
   ] as const) {
     assert.match(problemInName(name) ?? '', why, name);
     // The tool refuses it when its input is checked. A name whose only fault is a missing ending is refused where the folder is read, with the files it could be.
-    await assert.rejects(run(glassix, 'send_message', { ...here, localFiles: [name] }), name === 'no ending' ? (error: UserError) => error.code === 'local_file' && why.test(error.message) && error.message.endsWith('Nothing was sent.') : z.ZodError, name);
+    await assert.rejects(run(glassix, 'send_message', { ...here, localFiles: [name] }), /Only these kinds/.test(problemInName(name) ?? '') ? (error: UserError) => error.code === 'local_file' && why.test(error.message) && /Nothing was sent\./.test(error.message) : z.ZodError, name);
   }
 
   assert.equal(problemInName('brochures/שלט.png'), undefined);
@@ -319,8 +319,20 @@ test('close names are found for a name without its ending, for a slip of the han
     assert.ok(!(await refused(name)).includes('~$'), name);
   }
 
-  // A file that export_conversation saved is not in this folder, and the answer says where it is.
-  assert.match(await refused('glassix-acme-7-20261218-093000.pdf'), /That is the name of a conversation that export_conversation saved: it is in the export folder, and the connector sends nothing from there\./);
+  // A name whose last dot is part of the name, and a name with an ending of another kind, get the files they could be.
+  put(join(box, 'Report.v2.final.pdf'), PDF);
+  put(join(box, 'photo.jpg'), PDF);
+  assert.match(await refused('Report.v2.final'), /^"Report\.v2\.final": Only these kinds of file are sent: .* Nothing was sent\. It has "Report\.v2\.final\.pdf": ask the user whether that is the file they mean\.$/);
+  assert.match(await refused('photo.heic'), /Only these kinds of file are sent: .* Nothing was sent\. It has "photo\.jpg"/);
+
+  // A file with the name of an export is not sent, whether it is in the folder or not, and is never offered: a folder that once was the export folder still holds the exports.
+  const isExport = /^"glassix-acme-7-20261218-093000\.pdf" has the form of the names that export_conversation gives a saved conversation, and the connector sends no file of that name: .* Nothing was sent\.$/;
+  assert.match(await refused('glassix-acme-7-20261218-093000.pdf'), isExport);
+  put(join(box, 'glassix-acme-7-20261218-093000.pdf'), PDF);
+  assert.match(await refused('glassix-acme-7-20261218-093000.pdf'), isExport);
+  assert.match(await refused('glassix-acme-7-20261218-093000.html'), /has the form of the names that export_conversation gives/);
+  assert.ok(!(await refused('glassix-acme-7-20261218-093000')).includes('It has'));
+  assert.ok(!(await refused('acme-7.pdf')).includes('glassix-acme'));
   assert.equal(state.requests.length, 0);
 });
 
@@ -342,6 +354,12 @@ test('a folder where everything is kept, or a setting with a variable in it, is 
   const home = realpathSync(homedir());
   for (const [path, expected] of [
     [join(home, 'Documents'), true], [join(home, 'desktop'), true], [join(home, 'Downloads'), true], [join(home, 'OneDrive - Acme'), true], [join(home, 'OneDrive - Acme', 'Documents'), true], [join(home, 'OneDrive'), true],
+    // A team's Dropbox, a Dropbox with the company in brackets, the folders macOS keeps synced copies in, and a synced folder on another drive.
+    [join(home, 'Dropbox'), true], [join(home, 'Dana Dropbox'), true], [join(home, 'Dana Dropbox', 'Dana Cohen'), true], [join(home, 'Dana Dropbox', 'Dana Cohen', 'Documents'), true], [join(home, 'Dropbox (Acme)'), true],
+    [join(home, 'Library', 'CloudStorage', 'OneDrive-Acme'), true], [join(home, 'Library', 'CloudStorage', 'GoogleDrive-dana@acme.example', 'My Drive'), true], [join(home, 'Library', 'CloudStorage', 'Dropbox', 'Desktop'), true],
+    [join(parse(home).root, 'OneDrive - Acme'), true], [join(parse(home).root, 'data', 'Dropbox'), true],
+    [join(home, 'Dana Dropbox', 'Dana Cohen', 'Glassix outbox'), false], [join(home, 'Dropbox', 'Glassix outbox'), false], [join(home, 'Library', 'CloudStorage', 'OneDrive-Acme', 'Glassix outbox'), false],
+    [join(home, 'toolbox'), false], [join(home, 'Outbox'), false], [join(parse(home).root, 'data', 'outbox'), false],
     [join(home, 'Documents', 'Glassix outbox'), false], [join(home, 'OneDrive - Acme', 'Documents', 'outbox'), false], [join(home, 'work'), false], [home, false], [root, false],
   ] as const) {
     assert.equal(await isEveryday(path), expected, path);

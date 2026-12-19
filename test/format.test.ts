@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answer, cannedReplyOf, cleanText, contactOf, conversationOf, editDistance, fit, fullConversationOf, htmlToText, pageAnswer, plainText, statusOf, tagOf, userOf, withoutSecrets } from '../src/format.js';
+import { answer, cannedReplyOf, cleanText, contactOf, conversationOf, closeTo, editDistance, fit, fullConversationOf, htmlToText, pageAnswer, plainText, statusOf, tagOf, userOf, withoutSecrets } from '../src/format.js';
 
 type Shown = { messages: Record<string, unknown>[]; note?: string; summary?: string; fields?: Record<string, string>; opened?: string };
 
@@ -440,4 +440,38 @@ test('a text of Glassix that holds something shaped like a token is passed on wi
   // Ordinary words and ids stay, and a short text is never taken for a token of the connector.
   assert.equal(withoutSecrets('Ticket 7 in 22222222-2222-4222-8222-222222222222 is closed', ['short', '']), 'Ticket 7 in 22222222-2222-4222-8222-222222222222 is closed');
   assert.deepEqual([editDistance('contractcohn', 'contractcohen', 2), editDistance('suport', 'support', 2), editDistance('sales', 'support', 2), editDistance('', 'ab', 2), editDistance('same', 'same', 2)], [1, 1, 3, 2, 0]);
+});
+
+test('more shapes of a secret are taken out of Glassix\'s words, and plain words stay', () => {
+  for (const [text, expected] of [
+    ['It was opaque-token-1234 once', 'It was [removed] once'],
+    ['It was opaque-tok\nen-1234 and opaque- token-1234', 'It was [removed] and [removed]'],
+    ['jwt eyJhbGciOiJIUzI1NiJ9.\neyJzdWIiOiIxIn0.c2lnbmF0dXJl end', 'jwt [removed] end'],
+    ['Authorization: bearer: abcdef123456', 'Authorization: Bearer [removed]'],
+    ['Basic dXNlcjpwYXNzd29yZA== was sent', 'Basic [removed] was sent'],
+    ['access_token=abc123def456&x=1', 'access_token=[removed]&x=1'],
+    ['{"refresh_token":"r3fr3sh.t0k3n.value"}', '{"refresh_token":"[removed]"}'],
+    ['api key: sk-live-0123456789', 'api key: [removed]'],
+    ['Meta said EAAGm0PX4ZCpsBAKZCZCxyz0123456789abcdef', 'Meta said [removed]'],
+    [`hash ${'0123456789abcdef'.repeat(4)} end`, 'hash [removed] end'],
+    [`blob Zm9vYmFyMTIzNDU2Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6 end`, 'blob [removed] end'],
+    // Plain words, ids and long numbers are no secrets.
+    ['Basic information about the token: expired. The key: departmentId is missing.', 'Basic information about the token: expired. The key: departmentId is missing.'],
+    ['Bearer of bad news', 'Bearer of bad news'],
+    [`Gateway error for account ${'9'.repeat(60)}`, `Gateway error for account ${'9'.repeat(60)}`],
+    ['Ticket 7 in 22222222-2222-4222-8222-222222222222 is closed', 'Ticket 7 in 22222222-2222-4222-8222-222222222222 is closed'],
+    ['password: must be at least 8 characters', 'password: must be at least 8 characters'],
+  ] as const) {
+    assert.equal(withoutSecrets(text, ['opaque-token-1234']), expected, text);
+  }
+});
+
+test('close names are the same name in another case, a part of it, or a slip of two letters, the closest first', () => {
+  const names = ['order_ready', 'Order_Ready', 'order_ready_v2', 'order_late', 'welcome', 'vip'];
+
+  assert.deepEqual(closeTo('ORDER_READY', names), { names: ['order_ready', 'Order_Ready', 'order_ready_v2'], more: 0 });
+  assert.deepEqual(closeTo('order_redy', names).names, ['order_ready', 'Order_Ready']);
+  assert.deepEqual(closeTo('order', names, 2), { names: ['order_late', 'order_ready'], more: 2 });
+  assert.deepEqual(closeTo('vp', names).names, []);
+  assert.deepEqual(closeTo('billing', names).names, []);
 });

@@ -129,11 +129,23 @@ function shown(found: Found[], asked: { department: Place }[]): { head: Json; co
 const only = (answers: { department: Place }[]): Json => (answers.length === 1 ? { department: (answers[0] as { department: Place }).department.label } : {});
 
 // The rows that hold the text that was searched for in one of the fields named, in any letter case.
+// When no row holds the words together, the rows that hold each of them are returned: a person remembers the words of a title, not their order.
 function holding(rows: Json[], search: string | undefined, fields: string[]): Json[] {
   const sought = search?.trim().toLowerCase();
+  if (!sought) {
+    return rows;
+  }
 
-  return sought ? rows.filter((row) => fields.some((field) => [row[field]].flat().some((text) => typeof text === 'string' && text.toLowerCase().includes(sought)))) : rows;
+  const texts = (row: Json): string[] => fields.flatMap((field) => [row[field]].flat()).filter((text): text is string => typeof text === 'string').map((text) => text.toLowerCase());
+  const whole = rows.filter((row) => texts(row).some((text) => text.includes(sought)));
+  const words = sought.split(/\s+/);
+
+  return whole.length > 0 || words.length < 2 ? whole : rows.filter((row) => words.every((word) => texts(row).some((text) => text.includes(word))));
 }
+
+// What to say when a search within a list found nothing, though the list has rows.
+const nothingHeld = (search: string | undefined, found: Json[], all: Json[], what: string): string[] => (search?.trim() && found.length === 0 && all.length > 0
+  ? [`None of the ${all.length} ${what} holds the text that was searched for. The search takes the words as written and allows for no slip or other form of a word: try one word, or a part of it, or leave search out to see all of them.`] : []);
 
 // Rows of a list that every department has its own copy of. The department is named on each row only when more than one was asked.
 function rowsOf(answers: { department: Place; value: unknown }[], shape: (item: unknown) => Json): Json[] {
@@ -356,7 +368,7 @@ export const READ_TOOLS: ReadTool[] = [
         const latest = monthAfter(utc(since));
         const lastDay = new Date(latest.getTime() - 86_400_000).toISOString().slice(0, 10);
 
-        throw new UserError(`since and until are more than one month apart${until ? '' : ': with no until, the time frame ends now'}. Give a time frame of up to one calendar month: with this since, until can be at most ${latest.toISOString().replace(/\.\d+Z$/, 'Z')}, or the date ${lastDay} alone, since a date alone takes in that whole day. Go over a longer period one month at a time.`);
+        throw new UserError(`since and until are more than one month apart${until ? '' : ': with no until, the time frame ends now'}. Give a time frame of up to one calendar month: with this since, until can be at most ${latest.toISOString().replace(/\.\d+Z$/, 'Z')}, or the date ${lastDay} alone, since a date alone takes in that whole day. Glassix counts the month in UTC: for a calendar month in the user's own time zone, which can be some hours longer, ask for the rest in a second call that starts where this one ends. Go over a longer period one month at a time.`);
       }
 
       const query: Record<string, string> = page
@@ -422,7 +434,7 @@ export const READ_TOOLS: ReadTool[] = [
       // A part of an id is not searched: it would match by accident. A whole id is the way from a conversation's ownerId to the person.
       const found = search && GUID.test(search.trim()) ? users.filter((user) => String(user.id).toLowerCase() === search.trim().toLowerCase()) : holding(users, search, ['userName', 'fullName', 'jobTitle', 'type', 'status', 'roles', 'teams']);
 
-      return answer(only(answers), 'users', found, notes);
+      return answer(only(answers), 'users', found, [...notes, ...nothingHeld(search, found, users, 'users')]);
     },
   }),
 
@@ -448,7 +460,10 @@ export const READ_TOOLS: ReadTool[] = [
     },
     async run(glassix, { search, department: wanted }) {
       const { answers, notes } = await glassix.each(await glassix.departments(wanted), (from) => expected(glassix.listed(from, 'cannedreplies/getall', CANNED_REPLIES_MAX_AGE_MS), Array.isArray));
-      return answer(only(answers), 'cannedReplies', holding(rowsOf(answers, cannedReplyOf), search, ['title', 'category', 'text']), notes);
+      const replies = rowsOf(answers, cannedReplyOf);
+      const found = holding(replies, search, ['title', 'category', 'text']);
+
+      return answer(only(answers), 'cannedReplies', found, [...notes, ...nothingHeld(search, found, replies, 'canned replies')]);
     },
   }),
 
