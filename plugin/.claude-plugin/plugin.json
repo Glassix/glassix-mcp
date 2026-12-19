@@ -1,7 +1,7 @@
 {
   "name": "glassix",
   "displayName": "Glassix",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Work with your Glassix conversations: read them, answer customers, assign, tag, move and export them. Runs on your computer; you sign in through the browser with your Glassix login.",
   "author": {
     "name": "Glassix",
@@ -56,7 +56,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "glassix-mcp@0.7.0"
+        "glassix-mcp@0.7.1"
       ],
       "env": {
         "GLASSIX_WORKSPACE": "${user_config.workspace}",

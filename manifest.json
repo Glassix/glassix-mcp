@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "glassix-mcp",
   "display_name": "Glassix",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Read, search and act on your Glassix conversations. You sign in through your browser with your normal Glassix login.",
   "long_description": "The Glassix MCP connector runs on your own computer and works through the Glassix public API, as you: it sees and changes what your Glassix user may, and nothing else. It never takes an API key or a secret: you sign in through your browser, and the sign-in is kept in your computer's keychain. An admin of your workspace must first turn on **Enable the Glassix MCP connector** in the workspace's Security settings. After installing, ask Claude to sign in to Glassix.",
   "author": {
