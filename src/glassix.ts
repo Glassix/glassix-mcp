@@ -60,10 +60,9 @@ function closeNames(asked: string, all: Place[]): string {
   const close = asked.length < 3 ? [] : all
     .map((department) => ({ department, name: folded(department.name) }))
     .filter(({ name }) => name.includes(asked) || (name.length >= 3 && asked.includes(name)) || editDistance(name, asked, 2) <= 2)
-    .sort((one, other) => editDistance(one.name, asked, 50) - editDistance(other.name, asked, 50))
-    .slice(0, 5);
+    .sort((one, other) => editDistance(one.name, asked, 50) - editDistance(other.name, asked, 50));
 
-  return close.length > 0 ? `Close names: ${close.map(({ department }) => department.label).join(', ')}. ` : '';
+  return close.length > 0 ? `Close names: ${close.slice(0, 5).map(({ department }) => department.label).join(', ')}${close.length > 5 ? `, and ${close.length - 5} more` : ''}. ` : '';
 }
 
 const folded = (name: string): string => name.toLowerCase().replace(/[\u2018\u2019\u02BC\u05F3\u0060\u00B4]/g, '\'').replace(/[\u201C\u201D\u05F4]/g, '"');
@@ -263,13 +262,13 @@ export class Glassix {
 
     // Each limit is named with how long to wait: a minute and an hour are not the same answer to the user.
     if (this.messages.length >= MAX_MESSAGES_AN_HOUR) {
-      const next = new Date((this.messages[0] as { at: number }).at + 3_600_000).toISOString().replace(/:\d\d\.\d+Z$/, 'Z');
+      const next = new Date(Math.ceil(((this.messages[0] as { at: number }).at + 3_600_000) / 60_000) * 60_000).toISOString().replace(/:\d\d\.\d+Z$/, 'Z');
 
       throw new UserError(`The connector sends at most ${MAX_MESSAGES_AN_HOUR} messages to people in an hour, and that many were sent in the last hour, so this one was not sent. The next one can go after ${next} (UTC).`, 'rate_limited');
     }
 
     if (lastMinute.length >= MAX_MESSAGES_A_MINUTE) {
-      throw new UserError(`The connector sends at most ${MAX_MESSAGES_A_MINUTE} messages to people in a minute, and that many were sent in the last minute, so this one was not sent. Wait a minute before sending more. It also sends at most ${MAX_MESSAGES_AN_HOUR} in an hour.`, 'rate_limited');
+      throw new UserError(`The connector sends at most ${MAX_MESSAGES_A_MINUTE} messages to people in a minute, and that many were sent in the last minute, so this one was not sent. The next one can go in about ${Math.max(1, Math.ceil(((lastMinute[0] as { at: number }).at + SAME_TEXT_MS - now) / 1000))} seconds. It also sends at most ${MAX_MESSAGES_AN_HOUR} in an hour.`, 'rate_limited');
     }
 
     const counted = { at: now, key };

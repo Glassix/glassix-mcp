@@ -357,9 +357,15 @@ test('users, tags and canned replies are read once and kept, and name their depa
   assert.deepEqual((await run(glassix, 'list_users', { department: 'Sales', search: ` ${CONTACT} ` })).users.map((each: any) => each.userName), ['gil@acme.example']);
   // A part of an id is not searched: it would match by accident.
   assert.deepEqual((await run(glassix, 'list_users', { department: 'Sales', search: 'u2' })).users, []);
+  // A search that found nothing says that it takes the words as written, so that an empty list is not read as "there is no such user".
+  assert.match((await run(glassix, 'list_users', { department: 'Sales', search: 'danna' })).notes[0], /^None of the 3 users holds the text that was searched for\. The search takes the words as written/);
+  assert.equal((await run(glassix, 'list_users', { department: 'Sales' })).notes, undefined);
   assert.deepEqual(await run(glassix, 'list_tags', { department: 'Sales' }), { department: 'Sales', tags: [{ name: 'vip' }] });
   assert.deepEqual((await run(glassix, 'list_canned_replies', { department: 'Sales' })).cannedReplies.map((each: any) => each.id), [1, 2]);
   assert.deepEqual((await run(glassix, 'list_canned_replies', { department: 'Sales', search: ' refund ' })).cannedReplies.map((each: any) => each.id), [2]);
+  // The words of a title in another order still find it.
+  assert.deepEqual((await run(glassix, 'list_canned_replies', { department: 'Sales', search: 'way refund' })).cannedReplies.map((each: any) => each.id), [2]);
+  assert.match((await run(glassix, 'list_canned_replies', { department: 'Sales', search: 'refunds' })).notes[0], /^None of the 2 canned replies holds/);
   assert.deepEqual((await run(glassix, 'list_canned_replies', { department: 'Sales', search: 'customers' })).cannedReplies.map((each: any) => each.id), [1]);
   // Only the title, the category and the text are searched.
   assert.deepEqual((await run(glassix, 'list_canned_replies', { department: 'Sales', search: 'new-customer' })).cannedReplies, []);
@@ -591,7 +597,7 @@ test('a time frame that is a day too long is answered with the latest end that i
 
   // "From the 17th to the 17th" is a month and a day, since a date alone as until takes in that whole day.
   await assert.rejects(run(glassix, 'list_conversations_by_date', { since: '2026-03-17', until: '2026-04-17' }),
-    (error: UserError) => error.message === 'since and until are more than one month apart. Give a time frame of up to one calendar month: with this since, until can be at most 2026-04-17T00:00:00Z, or the date 2026-04-16 alone, since a date alone takes in that whole day. Go over a longer period one month at a time.');
+    (error: UserError) => error.message === 'since and until are more than one month apart. Give a time frame of up to one calendar month: with this since, until can be at most 2026-04-17T00:00:00Z, or the date 2026-04-16 alone, since a date alone takes in that whole day. Glassix counts the month in UTC: for a calendar month in the user\'s own time zone, which can be some hours longer, ask for the rest in a second call that starts where this one ends. Go over a longer period one month at a time.');
   // Followed, the advice is taken.
   await run(glassix, 'list_conversations_by_date', { since: '2026-03-17', until: '2026-04-16' });
   await run(glassix, 'list_conversations_by_date', { since: '2026-03-17', until: '2026-04-17T00:00:00Z' });

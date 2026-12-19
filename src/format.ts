@@ -46,9 +46,39 @@ export function plainText(text: string, maxLength: number): string {
 // Text that keeps its line breaks: for messages.
 // Glassix's own words are passed on in an error, and a faulty endpoint could put a token into them. Nothing shaped like one is passed on, and never one of the connector's own.
 export function withoutSecrets(text: string, own: string[] = []): string {
-  const cleared = own.filter((secret) => secret.length >= 8).reduce((result, secret) => result.replaceAll(secret, '[removed]'), text);
+  // The connector's own token is found also when the text breaks it with blanks or line ends, as a wrapped error text does.
+  const broken = (secret: string): RegExp => new RegExp([...secret].map((letter) => letter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'), 'g');
+  const cleared = own.filter((secret) => secret.length >= 8).reduce((result, secret) => result.replace(broken(secret), '[removed]'), text);
 
-  return cleared.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [removed]').replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?/g, '[removed]');
+  // A word of plain language is not taken for a secret: a secret has a digit, a capital letter inside it, or is long.
+  const isSecret = (value: string): boolean => value.length >= 20 || /[0-9]/.test(value) || /[a-z][A-Z]/.test(value);
+
+  return cleared
+    // A signed token, also one that a line end breaks after a dot.
+    .replace(/\beyJ[A-Za-z0-9_-]{5,}\s?\.\s?[A-Za-z0-9_-]{5,}(?:\s?\.\s?[A-Za-z0-9_-]+|\.)?/g, '[removed]')
+    .replace(/\bBearer\s*[:=]?\s*[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [removed]')
+    .replace(/\bBasic\s*[:=]?\s*([A-Za-z0-9+/]{8,}={0,2})/gi, (all: string, value: string) => (isSecret(value) ? 'Basic [removed]' : all))
+    // A value that is named as a token, a secret or a password.
+    .replace(/\b(api[_ -]?key|(?:access|refresh|id)?[_-]?token|(?:client[_-]?)?secret|password)(["']?\s*[:=]\s*["']?)([A-Za-z0-9._~+/=-]{6,})/gi,
+      (all: string, name: string, between: string, value: string) => (isSecret(value) ? `${name}${between}[removed]` : all))
+    // Access tokens of Meta, long runs of hex digits, and long runs of the letters of an encoded key.
+    .replace(/\bEAA[A-Za-z0-9]{20,}/g, '[removed]')
+    .replace(/\b[0-9a-f]{40,}\b/gi, (value: string) => (/[a-f]/i.test(value) && /[0-9]/.test(value) ? '[removed]' : value))
+    .replace(/(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{40,}(?![A-Za-z0-9_-])/g, (value: string) => (/[0-9]/.test(value) && /[a-z]/.test(value) && /[A-Z]/.test(value) ? '[removed]' : value));
+}
+
+// The names, of those a list has, that are close to a name it does not have: the same in another letter case, one inside the other, or a slip of up to two letters apart.
+// The closest come first. For telling the model what the user may have meant, so that it can ask instead of guessing through a long list.
+export function closeTo(asked: string, names: string[], most = 5): { names: string[]; more: number } {
+  const fold = (name: string): string => name.normalize('NFKC').trim().toLowerCase();
+  const wanted = fold(asked);
+  const close = wanted.length < 3 ? [] : [...new Set(names)]
+    .map((name) => ({ name, folded: fold(name) }))
+    .map(({ name, folded }) => ({ name, distance: folded === wanted ? 0 : folded.includes(wanted) || (folded.length >= 3 && wanted.includes(folded)) ? 1 + Math.abs(folded.length - wanted.length) / 100 : editDistance(folded, wanted, 2) }))
+    .filter(({ distance }) => distance <= 2)
+    .sort((one, other) => one.distance - other.distance || one.name.localeCompare(other.name));
+
+  return { names: close.slice(0, most).map(({ name }) => name), more: Math.max(0, close.length - most) };
 }
 
 // How many letters have to be changed, added or left out to make one text into the other, up to a limit: for telling a slip of the hand from another name.
@@ -232,8 +262,8 @@ export function movedTo(ticket: unknown): { conversationId: number; department: 
 }
 
 // A move makes a new conversation and sets this time to the moment of the move, though the customer wrote nothing then.
-// So on a conversation that came by a move, a time within a minute of its opening is not the customer's, and is not given.
-const MOVE_MARGIN_MS = 60_000;
+// So on a conversation that came by a move, a time within half a minute of its opening is not the customer's, and is not given: the greeting follows the move by a few seconds.
+const MOVE_MARGIN_MS = 30_000;
 export function customerLastWroteOf(ticket: unknown): string {
   const source = object(ticket);
   const wrote = Date.parse(String(source.lastCustomerMessageDateTime ?? ''));

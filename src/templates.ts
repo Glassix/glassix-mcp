@@ -2,7 +2,7 @@
 // The public API has no field for a template. A template is sent as the text of its body with the values filled in: Glassix matches that text to the approved template
 // and sends it as one. So the connector builds the text from the approved template itself, and sends nothing that would not match.
 import { UserError } from './config.js';
-import { cleanText, type Json, plainText } from './format.js';
+import { cleanText, closeTo, type Json, plainText } from './format.js';
 import type { Glassix, Place } from './glassix.js';
 
 export const TEMPLATES_MAX_AGE_MS = 60_000;
@@ -139,7 +139,12 @@ export async function filled(glassix: Glassix, department: Place, { whatsappBusi
   const template = find(await read(false)) ?? find(await read(true));
   const asked = `"${plainText(name, 100).replaceAll('"', '\'')}" in ${plainText(language, 20)}`;
   if (!template) {
-    throw new UserError(`The WhatsApp business account ${account} has no template ${asked}, so nothing was sent. list_whatsapp_templates shows its templates with their names and languages.`, 'no_such_template');
+    // A template's name is taken as written, letter case included. The ones a slip away are named, each with its languages.
+    const all = await read(false);
+    const close = closeTo(name, all.map((each) => each.name));
+    const offered = close.names.map((each) => `"${plainText(each, 100).replaceAll('"', '\'')}" (${[...new Set(all.filter((one) => one.name === each).map((one) => plainText(one.language, 20)))].join(', ')})`);
+
+    throw new UserError(`The WhatsApp business account ${account} has no template ${asked}, so nothing was sent. ${offered.length > 0 ? `Close names, each with its languages: ${offered.join(', ')}${close.more > 0 ? `, and ${close.more} more` : ''}. A template's name is given exactly as it is written there. ` : ''}list_whatsapp_templates shows its templates with their names and languages.`, 'no_such_template');
   }
 
   if (template.problem) {

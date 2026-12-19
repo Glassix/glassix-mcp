@@ -90,6 +90,10 @@ export function problemInName(name: string): string | undefined {
       return 'A hidden file or folder, whose name starts with a dot, is not sent.';
     }
 
+    if (part.startsWith('~$')) {
+      return 'A name that starts with ~$ is the file a program keeps while a document is open, not the document, so it is not sent.';
+    }
+
     if (NOT_IN_A_NAME.test(part) || /[. ]$/.test(part) || part !== part.trim() || DEVICE.test(part)) {
       return 'The name holds a character or a form that a file name may not have here: no < > : " | ? * \\, no character that does not show, no blank at either end, no dot at the end, and no device name such as CON.';
     }
@@ -101,7 +105,8 @@ export function problemInName(name: string): string | undefined {
 }
 
 // Whether all that is wrong with a name is that it has no ending: how people say a file's name. Such a name goes on to the folder, where the files it could be are found.
-export const lacksOnlyEnding = (name: string): boolean => parse(name).ext === '' && problemInName(name) !== undefined && problemInName(`${name}.pdf`) === undefined;
+// So does a name whose last dot is part of the name, such as "Report.v2.final", and a name with an ending of another kind, which may be a slip for a file that is there.
+export const lacksOnlyEnding = (name: string): boolean => problemInName(name)?.includes('Only these kinds of file are sent') === true;
 
 // Whether a folder is a drive's root, the home folder, or a folder that holds the home folder: too much of the computer for a setting of the connector.
 export async function isTooWide(real: string): Promise<boolean> {
@@ -114,17 +119,28 @@ export async function isTooWide(real: string): Promise<boolean> {
 // The folders where a person keeps everything: Desktop, Documents, Downloads and the like, in the home folder or in a copy of it that a service keeps in step,
 // and such a copy's own top folder. With one of them as the setting, every document of the user could be sent, and an export would lie among them.
 const EVERYDAY = ['desktop', 'documents', 'downloads', 'pictures', 'music', 'videos', 'movies', 'appdata', 'library'];
-const SYNCED = /^(?:onedrive|dropbox|google ?drive|icloud ?drive|box)(?:$|[ -])/i;
+// A synced folder's name: the service's name alone, or with an account or a company around it, such as "OneDrive - Acme", "Dana Dropbox" or "GoogleDrive-dana@acme.example".
+const SYNCED = /^(?:(?:.* )?dropbox(?: \(.*\))?|(?:onedrive|google ?drive|icloud ?drive)(?:$|[ -].*)|box(?: sync| drive)?|my drive|shared drives)$/i;
+// A Dropbox for a team is "<team> Dropbox", and each folder in it is one member's or one team's whole space.
+const TEAM = /^.+ dropbox$/i;
 export async function isEveryday(real: string): Promise<boolean> {
   const home = await fs.realpath(homedir()).catch(() => homedir());
   const inHome = relative(home, real);
   if (inHome === '' || inHome.startsWith('..') || isAbsolute(inHome)) {
-    return false;
+    // A synced folder can be kept on another drive. There its own name is all that tells it.
+    return SYNCED.test(basename(real));
   }
 
-  const parts = inHome.split(/[\\/]/);
-  const isSynced = SYNCED.test(parts[0] as string);
-  const rest = isSynced ? parts.slice(1) : parts;
+  let parts = inHome.split(/[\\/]/);
+  // macOS keeps synced folders in Library/CloudStorage, each under the service's name.
+  const inCloudStorage = parts.length >= 3 && `${parts[0]}/${parts[1]}`.toLowerCase() === 'library/cloudstorage';
+  parts = inCloudStorage ? parts.slice(2) : parts;
+  const isSynced = inCloudStorage || SYNCED.test(parts[0] as string);
+  let rest = isSynced ? parts.slice(1) : parts;
+  // Inside a synced folder, the top of a team's space or of "My Drive" is still everything.
+  if (isSynced && rest.length > 0 && (TEAM.test(parts[0] as string) || SYNCED.test(rest[0] as string))) {
+    rest = rest.slice(1);
+  }
 
   return (isSynced && rest.length === 0) || (rest.length === 1 && EVERYDAY.includes((rest[0] as string).toLowerCase()));
 }
@@ -195,7 +211,7 @@ async function closeTo(folder: string, name: string): Promise<{ names: string[];
 
     return {
       // A file that a program keeps while a document is open, such as Word's ~$name.docx, is no document.
-      files: entries.filter((entry) => entry.isFile() && !entry.name.startsWith('~$') && !problemInName(entry.name)).map((entry) => [...inner, entry.name].join('/')),
+      files: entries.filter((entry) => entry.isFile() && !EXPORT_NAME.test(entry.name) && !problemInName(entry.name)).map((entry) => [...inner, entry.name].join('/')),
       folders: entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.')).map((entry) => entry.name),
     };
   };
@@ -233,11 +249,18 @@ function offered({ names, more }: { names: string[]; more: number }): string {
   return names.length === 0 ? '' : `It has ${names.map(quotedName).join(', ')}${more > 0 ? `, and ${more} more with a close name` : ''}: ask the user whether ${names.length === 1 && more === 0 ? 'that is the file' : 'one of them is the file'} they mean.`;
 }
 
-// The name that export_conversation gives a file. Such a file is in the export folder, which nothing is sent from.
+// The name that export_conversation gives a file. A file of that name is not sent, wherever it is: an export holds a whole conversation, with its details and perhaps its notes,
+// and a folder for files that once was the export folder still holds the exports.
 const EXPORT_NAME = /^glassix-.+-\d+-\d{8}-\d{6}(?:-\d+)?\.(?:pdf|html)$/i;
+const IS_EXPORT = 'has the form of the names that export_conversation gives a saved conversation, and the connector sends no file of that name: an export holds the whole conversation, with its details. If the user wants the customer to get it, they send it from Glassix, or give the file another name themselves';
 
 // Reads one file of the folder, after every check. The content is returned to be uploaded, never to be shown.
 export async function readLocalFile(folder: string, name: string): Promise<LocalFile> {
+  // Said first, also for an export saved as HTML, which is no kind of file that is sent: the user asked for an export, and the answer is about exports.
+  if (EXPORT_NAME.test(basename(name.replaceAll('\\', '/')))) {
+    throw new UserError(`${quotedName(name)} ${IS_EXPORT}. Nothing was sent.`, 'local_file');
+  }
+
   const problem = problemInName(name);
   if (problem) {
     // A name given without its ending is how people say a file's name. The files that it could be are offered, as for a name that is not there.
@@ -247,14 +270,15 @@ export async function readLocalFile(folder: string, name: string): Promise<Local
   }
 
   const real = await fs.realpath(join(folder, ...name.split('/'))).catch(async () => {
-    if (EXPORT_NAME.test(basename(name))) {
-      throw new UserError(`The folder for files has no file ${quotedName(name)}. Nothing was sent. That is the name of a conversation that export_conversation saved: it is in the export folder, and the connector sends nothing from there. If the user wants to send it, they copy it into the folder for files themselves, or send it from Glassix.`, 'local_file');
-    }
-
     const close = offered(await closeTo(folder, name).catch(() => ({ names: [], more: 0 })));
 
     throw new UserError(`The folder for files has no file ${quotedName(name)}. Nothing was sent. ${close || 'Ask the user for the file\'s exact name in that folder.'}`, 'local_file');
   });
+  // A link to an export is an export.
+  if (EXPORT_NAME.test(basename(real))) {
+    throw new UserError(`${quotedName(name)} leads to a file whose name ${IS_EXPORT}. Nothing was sent.`, 'local_file');
+  }
+
   const inside = relative(folder, real);
   if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) {
     throw new UserError(`${quotedName(name)} leads out of the folder for files, through a link or a junction, so it is not sent. Nothing was sent.`, 'local_file');

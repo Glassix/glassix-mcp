@@ -201,6 +201,9 @@ test('a tag the department does not have, or keeps for its bots, is refused befo
   const { glassix, state } = world(() => OK, { departmentTags: TAGS });
 
   await assert.rejects(run(glassix, 'add_tags', { conversationId: 7, tags: ['vip', 'billing'], department: 'Support' }), (error: UserError) => error.code === 'no_such_tag' && error.message === 'The department Support has no tag "billing", so nothing was changed. list_tags shows its tags.');
+  // A slip of the hand gets the tags it could be, and never a tag kept for bots.
+  await assert.rejects(run(glassix, 'add_tags', { conversationId: 7, tags: ['vpi', 'refund', 'escalated'], department: 'Support' }),
+    (error: UserError) => error.code === 'no_such_tag' && error.message === 'The department Support has no tag "vpi", "refund", "escalated", so nothing was changed. Close names, for "vpi": "vip"; for "refund": "Refund & Return". Ask the user which one they mean when it is not plain. list_tags shows its tags.');
   await assert.rejects(run(glassix, 'add_tags', { conversationId: 7, tags: ['escalated-by-bot'], department: 'Support' }), (error: UserError) => error.code === 'tag_not_allowed');
   // Glassix would create the conversation without the tag, and say nothing.
   await assert.rejects(run(glassix, 'create_conversation', { channel: 'SMS', customer: '15555550123', tags: ['billing'], department: 'Support' }), (error: UserError) => error.code === 'no_such_tag');
@@ -510,7 +513,7 @@ test('a new conversation is made in one named department, with nothing sent to t
   const result = await run(glassix, 'create_conversation', { channel: 'WhatsApp', customer: ' +1 (555) 555-0123 ', customerName: 'Dana', subject: 'Call back', tags: ['vip'], department: 'Sales' });
   state.requests.splice(0, state.requests.length, ...changes(state.requests));
 
-  assert.deepEqual([result.done, result.id, result.department, result.owner, result.notes], ['Conversation created.', 9, 'Sales', 'dana@acme.example', undefined]);
+  assert.deepEqual([result.done, result.id, result.department, result.owner, result.notes], ['Conversation created.', 9, 'Sales', 'dana@acme.example', ['Glassix already knows this customer as "Customer" and kept that name, not the one given.']]);
   assert.deepEqual([state.requests[0]!.method, pathOf(state.requests[0]!), state.requests[0]!.bearer], ['POST', 'tickets/create', 'token-1111-1']);
   assert.deepEqual(state.requests[0]!.body, {
     field1: 'Call back',
@@ -1053,6 +1056,9 @@ test('the copy that a move closed is not changed, and "already so" does not hide
   await assert.rejects(run(refusing.glassix, 'set_conversation_state', { conversationId: 7, state: 'Closed', department: 'Support' }), (error: UserError) => error.code === 'closed' && refusal.test(error.message));
   await assert.rejects(run(refusing.glassix, 'assign_conversation', { conversationId: 7, assignee: 'me', department: 'Support' }), (error: UserError) => error.code === 'closed' && refusal.test(error.message));
 
+  // Open asked for the closed copy is refused by Glassix. The answer names where the conversation went, as for every other change.
+  await assert.rejects(run(refusing.glassix, 'set_conversation_state', { conversationId: 7, state: 'Open', department: 'Support' }), (error: UserError) => error.code === 'closed' && refusal.test(error.message));
+
   // A closed conversation that was not moved is still "already closed", and is not given to the next available agent either.
   const closed = world(() => ({ status: 400, body: { message: 'Ticket is closed' } }), { state: 'Closed' });
   assert.match((await run(closed.glassix, 'set_conversation_state', { conversationId: 7, state: 'Closed', department: 'Support' })).done, /already Closed/);
@@ -1101,14 +1107,48 @@ test('a snooze until a date alone says at which hour that is', async () => {
 });
 
 test('a message without a conversation says which number it went to, and a short number is named as one', async () => {
-  const { glassix } = fake([SALES], () => ({ status: 200, body: { status: 'Sent' } }));
+  const { glassix, state } = fake([SALES], () => ({ status: 200, body: { status: 'Sent' } }));
   const base = { channel: 'SMS', from: '15555550100', text: 'Your order is ready.', department: 'Sales' };
 
   const result = await run(glassix, 'send_message_without_conversation', { ...base, to: '+1 (555) 555-0123' });
   assert.deepEqual([result.to, result.from, result.note], ['15555550123', '15555550100', undefined]);
-  // A number without its country code that does not start with 0 cannot be told from a short number of a small country, so it is sent and said.
-  const short = await run(glassix, 'send_message_without_conversation', { ...base, to: '545553013' });
-  assert.match(short.note, /^The number has 9 digits, which is short for a number with its country code/);
+  // A number without its country code that does not start with 0 cannot be told from a short number of a small country. It is asked about before anything is sent.
+  const before = changes(state.requests).length;
+  for (const to of ['545553013', '+45 5555 0123', '5555550123']) {
+    await assert.rejects(run(glassix, 'send_message_without_conversation', { ...base, to }), (error: UserError) => error.code === 'short_number' && /^The number has (9|10) digits, which is short for a phone number with its country code/.test(error.message) && /nothing was sent/.test(error.message), to);
+  }
+
+  assert.equal(changes(state.requests).length, before);
+  const short = await run(glassix, 'send_message_without_conversation', { ...base, to: '4555550123', numberIsComplete: true });
+  assert.deepEqual([short.to, short.note], ['4555550123', undefined]);
   // The same text to the same number, written another way: there is no conversation to read.
   await assert.rejects(run(glassix, 'send_message_without_conversation', { ...base, to: '0015555550123' }), (error: UserError) => error.code === 'sent_twice' && /already given for this number/.test(error.message) && !/Read the conversation/.test(error.message));
+});
+
+test('a text with a canned reply\'s variable left in it is not sent', async () => {
+  const { glassix, state } = world();
+  const refused = (name: string, args: Record<string, unknown>) => run(glassix, name, args).then(() => '', (error: UserError) => `${error.code}: ${error.message}`);
+
+  assert.match(await refused('send_message', { conversationId: 7, department: 'Support', text: 'Hi {{customerName}}, this is {{ ownerShortName }}. Hi again {{customerName}}.' }),
+    /^unfilled_variable: The text holds "\{\{customerName\}\}", "\{\{ ownerShortName \}\}", variables of a canned reply that Glassix does not fill in for a message sent from here: the customer would get them as written\. Nothing was sent\./);
+  assert.match(await refused('send_message_without_conversation', { channel: 'SMS', from: '15555550100', to: '15555550123', text: 'שלום {{שם}}', department: 'Sales' }), /^unfilled_variable: The text holds "\{\{שם\}\}", a variable of a canned reply/);
+  assert.deepEqual(changes(state.requests), []);
+
+  // Braces that are no variable go out: a number in them, as a template is written, and a single pair.
+  for (const text of ['Use {{1}} in a template', 'Set {name} to your name', 'Type {{ }} twice']) {
+    assert.equal((await run(glassix, 'send_message', { conversationId: 7, department: 'Support', text })).done, 'Message sent.', text);
+  }
+});
+
+test('a new conversation says when the number is short, and a snooze time without an offset says how it was read', async () => {
+  const short = fake([SALES], (request) => ({ status: 200, body: pathOf(request) === 'tickets/create' ? ticket(9, { participants: [{ type: 'Client', identifier: '545553013', protocolType: 'SMS' }] }) : null }));
+  const created = await run(short.glassix, 'create_conversation', { channel: 'SMS', customer: '545553013', customerName: 'Dana', department: 'Sales' });
+  assert.equal(created.notes.length, 1);
+  assert.match(created.notes[0], /^The customer's number has 9 digits, which is short for a number with its country code\. Check it with the user before writing to the customer/);
+
+  const { glassix } = world();
+  const year = new Date().getUTCFullYear() + 1;
+  assert.match((await run(glassix, 'set_conversation_state', { conversationId: 7, department: 'Support', state: 'Snoozed', snoozeUntil: `${year}-01-05T09:00:00` })).note, /^snoozeUntil had no offset, so it was read as UTC\./);
+  assert.equal((await run(glassix, 'set_conversation_state', { conversationId: 7, department: 'Support', state: 'Snoozed', snoozeUntil: `${year}-01-05T09:00:00+02:00` })).note, undefined);
+  assert.equal((await run(glassix, 'set_conversation_state', { conversationId: 7, department: 'Support', state: 'Snoozed', snoozeUntil: `${year}-01-05T09:00:00Z` })).note, undefined);
 });

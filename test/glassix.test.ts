@@ -346,7 +346,7 @@ test('each sending limit is named with how long to wait, and a repeat to a numbe
     glassix.countMessage();
   }
 
-  assert.throws(() => glassix.countMessage(), (error: UserError) => error.code === 'rate_limited' && /at most 10 messages to people in a minute, and that many were sent in the last minute, so this one was not sent\. Wait a minute before sending more\./.test(error.message));
+  assert.throws(() => glassix.countMessage(), (error: UserError) => error.code === 'rate_limited' && /at most 10 messages to people in a minute, and that many were sent in the last minute, so this one was not sent\. The next one can go in about 60 seconds\. It also sends at most 100 in an hour\./.test(error.message));
   state.clock += 61_000;
   for (let sent = 10; sent < 100; sent++) {
     state.clock += 7_000;
@@ -354,7 +354,7 @@ test('each sending limit is named with how long to wait, and a repeat to a numbe
   }
 
   state.clock += 61_000;
-  assert.throws(() => glassix.countMessage(), (error: UserError) => error.code === 'rate_limited' && /at most 100 messages to people in an hour, and that many were sent in the last hour, so this one was not sent\. The next one can go after 1970-01-01T01:16Z \(UTC\)\./.test(error.message));
+  assert.throws(() => glassix.countMessage(), (error: UserError) => error.code === 'rate_limited' && /at most 100 messages to people in an hour, and that many were sent in the last hour, so this one was not sent\. The next one can go after 1970-01-01T01:17Z \(UTC\)\./.test(error.message));
 
   const other = fake([SALES]).glassix;
   other.countMessage('direct 15555550123 Hello', 'number');

@@ -234,3 +234,13 @@ test('the blanks of a value go out as the answer shows them', async () => {
   assert.equal(result.text, 'Hi Dana, your order A B is ready.\nPick it up at the shop.');
   assert.equal((state.requests.at(-1)!.body as { text: string }).text, result.text);
 });
+
+test('a template name that is a slip away from one names the close ones with their languages', async () => {
+  const { glassix, state } = world();
+  const send = (name: string) => run(glassix, 'send_message', { conversationId: 7, department: 'Support', whatsAppTemplate: { ...ORDER, name } }).then(() => '', (error: UserError) => error.message);
+
+  assert.match(await send('ORDER_READY'), /has no template "ORDER_READY" in en_US, so nothing was sent\. Close names, each with its languages: "order_ready" \(en_US, he\)/);
+  assert.match(await send('order_redy'), /Close names, each with its languages: "order_ready" \(en_US, he\).*A template's name is given exactly as it is written there\. list_whatsapp_templates shows/);
+  assert.ok(!(await send('nothing_like_it')).includes('Close names'));
+  assert.deepEqual(state.requests.filter((request) => request.method !== 'GET'), []);
+});
