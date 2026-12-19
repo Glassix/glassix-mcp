@@ -126,7 +126,7 @@ async function describeSignIn({ config, session, signIn }: App): Promise<string 
 }
 
 const server = new McpServer(
-  { name: 'glassix-mcp', title: 'Glassix MCP connector', version: '0.7.1' },
+  { name: 'glassix-mcp', title: 'Glassix MCP connector', version: '0.7.2' },
   {
     instructions:
       'The user signs in to Glassix in their browser. Call sign_in, show the user the confirmation code it returns, and let them approve in the browser. Never ask the user for a password, an API key or a secret: the connector does not take any. '
