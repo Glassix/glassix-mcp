@@ -293,6 +293,8 @@ Your sign-in is kept in the keychain, so it lasts through an update.
 
 ## Development
 
+[docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) says how a change is made: the rules it keeps, the steps from an issue to a pull request, where things are in the code, and how to test.
+
 ```
 npm test
 ```
