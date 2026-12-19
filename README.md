@@ -105,6 +105,8 @@ The extension asks for them when you install it, and passes them on. Otherwise t
 | `GLASSIX_BASE_DOMAIN` | Optional. Replaces `glassix.com` with another plain host name. Requests always go over https. When it is set, the sign-in message names the host, so you can see that the sign-in is not at glassix.com. |
 | `GLASSIX_EXPORT_FOLDER` | Optional. The full path of an existing folder, such as `C:/Users/you/Documents/Glassix exports`, where "export conversation" saves its files. Without it, exporting is off. Give the exports a folder of their own: the connector refuses to save into a folder it reads files from to send them, and into a drive, your home folder, or Desktop, Documents or Downloads themselves. The top of a synced folder, such as OneDrive or Dropbox, is refused too. The connector does not send an exported file to anyone, also when it lies in the folder for files to send: a file with the name that an export gets is refused. |
 
+The Claude plugin passes the same four settings under the names `CLAUDE_PLUGIN_OPTION_WORKSPACE`, `CLAUDE_PLUGIN_OPTION_FILES_FOLDER`, `CLAUDE_PLUGIN_OPTION_BASE_DOMAIN` and `CLAUDE_PLUGIN_OPTION_EXPORT_FOLDER`, which the server reads too. When a setting comes under both names, the `GLASSIX_` one is used.
+
 ## Signing in
 
 Ask your assistant to sign in to Glassix. The server opens the Glassix approval page in your browser and gives the assistant a six-digit confirmation code to show you, written as `123-456`. Press **Allow** only when the page shows the same code. If someone else started the sign-in, the codes differ. Afterwards, "who am I" shows which user is signed in.
