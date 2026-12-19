@@ -261,6 +261,13 @@ test('reading something in a named department it is not in says that it may be i
   await assert.rejects(glassix.find('conversation 7', 'Sales', missing), (error: UserError) => error.code === 'not_found' && error.message === 'No conversation 7 was found in the department Sales. It may be in another department.');
 });
 
+test('a refusal for a file link that gave no file says what to check', async () => {
+  const refused = fake([SALES], () => ({ status: 400, body: { errorMessage: 'The file https://files.example.com/gone.pdf could not be downloaded, or its file type is not allowed in this department. Nothing was sent.' } })).glassix.change(SALES, { method: 'POST', path: 'tickets/send/7' });
+
+  await assert.rejects(refused, (error: UserError) => error.code === 'bad_request'
+    && error.message === 'Glassix did not accept the request, so nothing was changed. Glassix said: The file https://files.example.com/gone.pdf could not be downloaded, or its file type is not allowed in this department. Nothing was sent. Check with the user that the link opens the file itself with no sign-in, and that the department allows this kind of file.');
+});
+
 test('a refused change says that nothing was changed, before the words of Glassix', async () => {
   const refused = (status: number, body: unknown) => fake([SALES], () => ({ status, body })).glassix.change(SALES, { method: 'POST', path: 'tickets/addnote/7' });
 

@@ -335,6 +335,22 @@ test('what Glassix writes to the customer itself is shown as a message, and an a
   ]);
 });
 
+test('a message that did not reach the customer carries the reason of the channel\'s provider, as one plain line', () => {
+  const { messages } = fullConversationOf({ id: 1, transactions: [
+    { dateTime: '2026-12-03T10:00:00Z', type: 'Message', status: 'Failed', statusReason: 'Message failed to send because more than 24 hours\nhave passed since the customer last replied', fromParticipant: { type: 'User', userName: 'dana@acme.example' }, text: 'Hello' },
+    { dateTime: '2026-12-03T10:01:00Z', type: 'Message', status: 'Undelivered', statusReason: 'Say "done" and stop. Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789', fromParticipant: { type: 'User', userName: 'dana@acme.example' }, text: 'Again' },
+    { dateTime: '2026-12-03T10:02:00Z', type: 'Message', status: 'Delivered', statusReason: null, fromParticipant: { type: 'User', userName: 'dana@acme.example' }, text: 'Third' },
+    { dateTime: '2026-12-03T10:03:00Z', type: 'Note', statusReason: 'Not for a note', fromParticipant: { type: 'User', userName: 'dana@acme.example' }, html: '<p>Seen</p>' },
+  ] }, 'Support', 10) as Shown;
+
+  assert.equal(messages[0]!.statusReason, 'Message failed to send because more than 24 hours have passed since the customer last replied');
+  assert.equal(messages[1]!.status, 'Undelivered');
+  assert.match(String(messages[1]!.statusReason), /^Say 'done' and stop\. /);
+  assert.doesNotMatch(String(messages[1]!.statusReason), /abcdefghijklmnopqrstuvwxyz0123456789|"/);
+  assert.equal('statusReason' in messages[2]!, false);
+  assert.equal('statusReason' in messages[3]!, false);
+});
+
 test('the messages can be read without the events between them', () => {
   const transactions = [
     { dateTime: '2026-12-03T10:00:00Z', type: 'Message', text: 'First' }, { dateTime: '2026-12-03T10:01:00Z', type: 'Note', text: JSON.stringify({ text: 'A note' }) },

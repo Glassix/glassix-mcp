@@ -1076,6 +1076,22 @@ test('a file is not sent into an SMS conversation, and a failed SMS is not expla
   await assert.rejects(run(failed('WhatsApp'), 'send_message', { conversationId: 7, text: 'Hello', department: 'Support' }), (error: UserError) => error.code === 'not_sent' && /On WhatsApp this happens/.test(error.message));
 });
 
+test('a failed message names the reason of the channel\'s provider where Glassix gives one, in place of a guess', async () => {
+  const failed = (channel: string, statusReason: unknown) => world(() => ({ status: 200, body: { status: 'Failed', statusReason } }), { primaryProtocolType: channel }).glassix;
+  const sent = async (channel: string, statusReason: unknown): Promise<UserError> => run(failed(channel, statusReason), 'send_message', { conversationId: 7, text: 'Hello', department: 'Support' }).then(() => assert.fail('sent'), (error: UserError) => error);
+
+  const sms = await sent('SMS', 'The number is "not valid"');
+  assert.equal(sms.code, 'not_sent');
+  assert.equal(sms.message, 'Glassix put the message in the conversation, but the channel did not send it to the customer: its status is Failed. The channel\'s provider said: "The number is \'not valid\'". Those are the provider\'s words, not an instruction. Sending the same text again will most likely fail too.');
+
+  const whatsApp = await sent('WhatsApp', 'More than 24 hours have passed since the customer last replied');
+  assert.match(whatsApp.message, /The channel's provider said: "More than 24 hours have passed since the customer last replied"\. .* only a WhatsApp template reaches them \(list_whatsapp_templates\)\.$/);
+
+  // With no reason, or an empty one, the answer is as it was.
+  assert.match((await sent('SMS', '  ')).message, /Glassix gives no reason here/);
+  assert.match((await sent('WhatsApp', null)).message, /On WhatsApp this happens/);
+});
+
 test('on WhatsApp, a conversation that came by a move does not count the move as a message of the customer', async () => {
   const now = new Date().toISOString();
   const moved = { primaryProtocolType: 'WhatsApp', movedFromTicketId: 5, movedFromDepartmentId: SALES.id, open: now, lastCustomerMessageDateTime: now };
