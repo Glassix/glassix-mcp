@@ -193,7 +193,7 @@ async function uploaded(glassix: Glassix, department: Place, file: LocalFile, be
 
 // A WhatsApp template, by its account, name and language, with the values of its parameters. A value is one line: WhatsApp refuses a line break, a tab or four spaces in a row.
 const templateInput = z.strictObject({
-  whatsappBusinessAccountId: z.string().max(20).regex(ACCOUNT, 'Give the id of the WhatsApp business account: digits only.').describe('The WhatsApp business account the template belongs to, as given to list_whatsapp_templates.'),
+  whatsappBusinessAccountId: z.string().max(20).regex(ACCOUNT, 'Give the id of the WhatsApp business account: digits only.').describe('The WhatsApp business account the template belongs to, as given to list_whatsapp_templates: for a conversation, the account of the number it writes from; without a conversation, the account of the number given as from. list_channels gives it for each WhatsApp number.'),
   name: name(512).describe('The template\'s name, as list_whatsapp_templates shows it.'),
   language: z.string().max(20).regex(/^[A-Za-z]{2,3}(?:[_-][A-Za-z0-9]{2,8})*$/, 'Give the template\'s language as list_whatsapp_templates shows it, such as en_US or he.').describe('The template\'s language, as list_whatsapp_templates shows it, such as en_US.'),
   parameters: z.array(name(MAX_TEMPLATE_TEXT).refine((value) => !/ {4}/.test(value), 'Leave out the four spaces in a row: WhatsApp refuses them in a value.')).max(100).optional()

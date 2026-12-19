@@ -475,7 +475,7 @@ export const READ_TOOLS: ReadTool[] = [
       + 'send_message and send_message_without_conversation send one by its name and language with the values: the message that goes out is the text with each {{n}} replaced by the n-th value exactly as given, and nothing else. Show the user that text before sending. Its header, footer and buttons go with it. '
       + 'cannotSend says why the connector cannot send a template. Only approved templates are listed unless includeNotApproved is true.' + BY_OTHERS,
     input: {
-      whatsappBusinessAccountId: z.string().max(20).regex(ACCOUNT, 'Give the id of the WhatsApp business account: digits only.').describe('The id of the WhatsApp business account whose templates to list: a number. Glassix does not show it to the connector, so ask the user for it: it is in the WhatsApp settings of Glassix and in Meta Business Manager. Only an account of the company\'s WhatsApp numbers on Meta\'s Cloud API or Vonage has a list here.'),
+      whatsappBusinessAccountId: z.string().max(20).regex(ACCOUNT, 'Give the id of the WhatsApp business account: digits only.').describe('The id of the WhatsApp business account whose templates to list: a number. list_channels gives it for each WhatsApp number as whatsappBusinessAccountId. When it is not there, ask the user for it: it is in the WhatsApp settings of Glassix and in Meta Business Manager. Only an account of the company\'s WhatsApp numbers on Meta\'s Cloud API or Vonage has a list here.'),
       search: z.string().max(100).optional().describe('Return only the templates whose name or text holds this, in any letter case.'),
       language: z.string().max(20).optional().describe('Return only the templates in this language, such as en_US or he. A language alone, such as en, also finds its regions, such as en_US and en_GB.'),
       includeNotApproved: z.boolean().optional().describe('List the templates that are not approved too, with their status. They cannot be sent. Default: false.'),
@@ -510,7 +510,7 @@ export const READ_TOOLS: ReadTool[] = [
     name: 'list_channels',
     title: 'List channels',
     description:
-      'List the channels a Glassix department writes to customers from: its WhatsApp, SMS, email and Apple Messages numbers and addresses. identifier is the number, address or SMS sender name itself: for SMS and WhatsApp it is what send_message_without_conversation takes as from. name is only a label the department typed, for people to read. '
+      'List the channels a Glassix department writes to customers from: its WhatsApp, SMS, email and Apple Messages numbers and addresses. identifier is the number, address or SMS sender name itself: for SMS and WhatsApp it is what send_message_without_conversation takes as from. name is only a label the department typed, for people to read. whatsappBusinessAccountId, on a WhatsApp number, is the id of the WhatsApp business account the number belongs to: it is what list_whatsapp_templates takes, and what a template sent from that number must belong to. It is left out when Glassix does not give it. '
       + 'canSendWithoutConversation says that the department\'s settings allow a message on that channel without a conversation, not that the number works. isDefault marks the department\'s default channel of its kind; a kind can have none, and then the user says which one to use. '
       + 'A number that a company shares between its departments is not listed, so an empty list does not prove that the department cannot write on a channel.' + BY_OTHERS,
     input: {
