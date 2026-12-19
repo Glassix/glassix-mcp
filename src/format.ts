@@ -383,6 +383,7 @@ export const filesOf = (attachments: unknown): string[] => some(attachments).map
 }).filter(Boolean);
 
 const MAX_BUTTON_LENGTH = 100;
+const MAX_REASON_LENGTH = 300;
 const MAX_LINK_SHOWN = 300;
 // A link as a reader may see it: its place without the query and the fragment, which can carry a token. Anything that is not a web link is not shown.
 function shownLink(value: unknown): string {
@@ -422,8 +423,14 @@ export function buttonsOf(payload: unknown): { text: string; buttons: string[] }
   return { text: words.join('\n\n'), buttons: buttons.slice(0, MAX_INNER_ITEMS) };
 }
 
+// Why a message did not reach the customer, in the words of the channel's provider, where Glassix gives them.
+// They are another party's text: one line, with no secret in it and no quotation mark of its own.
+export function failedReason(reason: unknown): string {
+  return typeof reason === 'string' ? plainText(withoutSecrets(fromGlassix(reason)), MAX_REASON_LENGTH).replaceAll('"', '\'') : '';
+}
+
 function messageOf(transaction: unknown): Json {
-  const { dateTime, type, text, html, status, fromParticipant, fromProtocolType, attachments, payload } = object(transaction);
+  const { dateTime, type, text, html, status, statusReason, fromParticipant, fromProtocolType, attachments, payload } = object(transaction);
   const sender = object(fromParticipant);
   const isNote = type === 'Note';
   const isMessage = isToCustomer(type);
@@ -448,6 +455,7 @@ function messageOf(transaction: unknown): Json {
     ...(isMessage || isNote ? {} : eventOf(text)),
     // Where a message is on its way to the customer. Notes and events have no such thing.
     status: isMessage ? label(status) : '',
+    statusReason: isMessage ? failedReason(statusReason) : '',
     attachments: files,
     buttons: cards.buttons,
     // A message with neither text, file nor button is not an empty message: it holds something the connector cannot read, such as a location or a sticker.

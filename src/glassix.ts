@@ -455,7 +455,8 @@ export function apiError(status: number, body: unknown, own: string[] = []): Use
 
   switch (status) {
     case 400:
-      return new UserError(`Glassix did not accept the request.${detail}`, 'bad_request');
+      // A file link that gave Glassix no file: nothing was sent, and the user can check the link.
+      return new UserError(`Glassix did not accept the request.${detail}${reason && /could not be downloaded/i.test(reason) ? ' Check with the user that the link opens the file itself with no sign-in, and that the department allows this kind of file.' : ''}`, 'bad_request');
     case 401:
       return new UserError(`Glassix did not accept the sign-in for this department.${detail}`, 'unauthorized');
     case 403:
